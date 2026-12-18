@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "ro": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@ai-workspace-lab/release-orchestrator-mcp"
+      ]
+    }
+  }
+}

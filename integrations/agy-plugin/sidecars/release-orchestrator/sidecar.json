@@ -1,0 +1,22 @@
+{
+  "command": "npx",
+  "args": [
+    "-y",
+    "@ai-workspace-lab/release-orchestrator-cli",
+    "ui"
+  ],
+  "restart_policy": "always",
+  "display_name": "Release Orchestrator",
+  "description": "5-platform (macOS, Windows, Linux, iOS, Android) release orchestrator dashboard, preflight, VPN device guard, ledger, and 3-store review pack panel.",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "Release Ops",
+    "views": [
+      {
+        "title": "Release Ops",
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE"
+      }
+    ]
+  }
+}

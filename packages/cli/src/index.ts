@@ -14,6 +14,13 @@ import type {
   ReleaseRun,
   StageId,
 } from '@ai-workspace-lab/release-orchestrator-core';
+import { startAgySidecar } from './agy-sidecar.ts';
+import { installAgyPlugin } from './install-agy.ts';
+
+export { startAgySidecar } from './agy-sidecar.ts';
+export type { AgySidecarHandle, AgySidecarOptions } from './agy-sidecar.ts';
+export { installAgyPlugin } from './install-agy.ts';
+export type { InstallAgyOptions, InstallAgyResult } from './install-agy.ts';
 
 export interface CliIo {
   stdout: (text: string) => void;
@@ -70,6 +77,8 @@ Commands:
   device-guard                     Check remote device active process/VPN tunnel guard
   acp-status                       Check ACP headless code-agent readiness & model map
   ledger                           List immutable release ledger entries
+  ui                               Start Antigravity (AGY) auxiliary pane Web UI sidecar
+  install-agy                      Install native AGY plugin into ~/.gemini/config/plugins/
   install-host <agy|codex|grok|dsh> Print host integration setup (or write with --target-dir)
 
 Options:
@@ -84,10 +93,13 @@ Options:
   --human-approved                 Confirm human gate for manual/CUA submission
   --run-id <runId>                 Release run ID
   --dry-run                        Run without external mutations
+  --force                          Overwrite existing plugin target when running install-agy
+  --use-npx                        Use npx instead of local node path in install-agy
+  --port <number>                  Listen port override for ui sidecar server
   --wait                           Poll until run reaches terminal state
   --json                           Output redacted JSON
   --host <host>                    Originating host (dsh|agy|codex|grok|gpt|cli)
-  --target-dir <dir>               Target directory for install-host config output
+  --target-dir <dir>               Target directory for install-host / install-agy config output
   -h, --help                       Show this help message
 `;
 
@@ -105,6 +117,9 @@ export interface ParsedCliArgs {
   humanApproved: boolean;
   runId?: string;
   dryRun: boolean;
+  force: boolean;
+  useNpx: boolean;
+  port?: number;
   wait: boolean;
   json: boolean;
   host?: string;
@@ -169,6 +184,8 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     positionals: [],
     humanApproved: false,
     dryRun: false,
+    force: false,
+    useNpx: false,
     wait: false,
     json: false,
     help: false,
@@ -194,6 +211,14 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     }
     if (arg === '--dry-run') {
       parsed.dryRun = true;
+      continue;
+    }
+    if (arg === '--force') {
+      parsed.force = true;
+      continue;
+    }
+    if (arg === '--use-npx') {
+      parsed.useNpx = true;
       continue;
     }
     if (arg === '--wait') {
@@ -282,6 +307,16 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
         case '--target-dir': {
           const [val, nextIdx] = takeValue(flagName, inlineVal, i);
           parsed.targetDir = val;
+          i = nextIdx;
+          break;
+        }
+        case '--port': {
+          const [val, nextIdx] = takeValue(flagName, inlineVal, i);
+          const portNum = Number(val);
+          if (!Number.isInteger(portNum) || portNum < 0 || portNum > 65535) {
+            throw new Error(`Invalid --port value "${val}": expected 0..65535.`);
+          }
+          parsed.port = portNum;
           i = nextIdx;
           break;
         }
@@ -836,6 +871,41 @@ export async function runCli(
                 )
                 .join('\n');
         emitOutput(io, parsed.json, entries, lines);
+        return 0;
+      }
+
+      case 'ui': {
+        const handle = await startAgySidecar({
+          orchestrator,
+          port: parsed.port,
+        });
+        await new Promise<void>((resolveWait) => {
+          const onSignal = (): void => {
+            process.off('SIGINT', onSignal);
+            process.off('SIGTERM', onSignal);
+            void handle.close().finally(() => resolveWait());
+          };
+          process.on('SIGINT', onSignal);
+          process.on('SIGTERM', onSignal);
+        });
+        return 0;
+      }
+
+      case 'install-agy': {
+        const result = installAgyPlugin({
+          pluginDir: parsed.targetDir,
+          force: parsed.force,
+          dryRun: parsed.dryRun,
+          useNpx: parsed.useNpx,
+        });
+        const humanLines = [
+          `Installed AGY plugin "${result.pluginId}" (${result.mode}${result.dryRun ? ', dry-run' : ''})`,
+          `  pluginDir:      ${result.pluginDir}`,
+          `  mcpCommand:     ${result.mcpCommand} ${result.mcpArgs.join(' ')}`,
+          `  sidecarCommand: ${result.sidecarCommand} ${result.sidecarArgs.join(' ')}`,
+          `  validate:       ${result.validateCommand}`,
+        ].join('\n');
+        emitOutput(io, parsed.json, result, humanLines);
         return 0;
       }
 

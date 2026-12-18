@@ -1,0 +1,19 @@
+{
+  "name": "dsh-release-orchestrator-marketplace",
+  "owner": {
+    "name": "ai-workspace-lab",
+    "url": "https://github.com/ai-workspace-lab/dsh-release-orchestrator"
+  },
+  "plugins": [
+    {
+      "name": "dsh-release-orchestrator",
+      "version": "0.1.0",
+      "source": {
+        "source": "url",
+        "url": "https://github.com/ai-workspace-lab/dsh-release-orchestrator/releases/download/v0.1.0/dsh-release-orchestrator-agy-v0.1.0.zip",
+        "sha256": "4aee7507dd74b80098896261fb98e80a30e287d5f7bbe6213b517e7cdbecfa5b"
+      },
+      "description": "Multi-platform release orchestrator (macOS, Windows, Linux, iOS, Android; excluding HarmonyOS) with Fastforge/Flutter builds, signing, 3-store review packs, VPN device guard, immutable ledger, and Distribution catalog sync."
+    }
+  ]
+}

@@ -9,7 +9,7 @@ Runs seamlessly across **DSH (`0.2.2-rc.5`)**, **Antigravity (AGY)**, **Codex**,
 | Layer | Package / Path | Responsibility |
 | --- | --- | --- |
 | Core Engine | [`packages/core`](packages/core/package.json) | 7-stage release engine, `SharedStateStore`, strict 5-platform validation, credential readiness probes, fail-closed secret redactor |
-| CLI | [`packages/cli`](packages/cli/src/cli.ts) | `projects`, `init-xconnect`, `credentials`, `preflight`, `run`, `status`, `resume`, `cancel`, `verify`, `announce`, `install-host` |
+| CLI | [`packages/cli`](packages/cli/src/cli.ts) | `projects`, `init-xconnect`, `credentials`, `preflight`, `run`, `status`, `resume`, `cancel`, `verify`, `announce`, `review-pack`, `device-guard`, `acp-status`, `ledger`, `ui`, `install-agy`, `install-host` |
 | MCP + HTTP Gateway | [`packages/mcp-server`](packages/mcp-server/src/index.ts) | Stdio MCP server (`src/stdio.ts`) + Bearer-authenticated HTTP/REST gateway (`src/http-gateway.ts`) |
 | DSH Plugin | [`packages/dsh-plugin`](packages/dsh-plugin/package.json) | DSH `0.2.2-rc.5` Cordis host routes, agent tools, web UI panels, and `cordis.patch.yml` |
 | Shared Skill | [`integrations/shared/SKILL.md`](integrations/shared/SKILL.md) | Canonical cross-host agent contract |
@@ -58,7 +58,12 @@ node packages/cli/src/cli.ts announce <runId>
 
 ### 1. Antigravity (AGY)
 - Plugin bundle: [`integrations/agy-plugin/`](integrations/agy-plugin/README.md)
-- Includes `plugin.json`, `mcp.json` (`release-orch-mcp` stdio), skill, and always-on `rules/release-guardrails.md`.
+- Includes `plugin.json`, `mcp_config.json` (`ro` stdio server), `sidecars/release-orchestrator/sidecar.json` (`Release Ops` auxiliary pane UI via `release-orch ui`), `assets/logo.svg`, skill, and model-decision `rules/release-guardrails.md`.
+- One-command local install & strict validation:
+  ```bash
+  node packages/cli/src/cli.ts install-agy --force
+  agy plugin validate --strict ~/.gemini/config/plugins/dsh-release-orchestrator
+  ```
 
 ### 2. Codex & Claude Code
 ```bash
