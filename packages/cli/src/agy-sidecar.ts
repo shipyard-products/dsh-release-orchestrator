@@ -1856,6 +1856,7 @@ export async function startAgySidecar(
                 resolveClose();
               }
             });
+            server.closeAllConnections?.();
           }),
       });
     });
