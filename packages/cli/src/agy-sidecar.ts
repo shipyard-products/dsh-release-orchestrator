@@ -1,6 +1,8 @@
+import { execFile } from 'node:child_process';
 import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { URL } from 'node:url';
+import { promisify } from 'node:util';
 import {
   RELEASE_STAGES,
   ReleaseOrchestrator,
@@ -12,10 +14,19 @@ import {
 import type {
   PlatformId,
   ReleaseOrchestratorApi,
+  ReleaseProjectConfig,
+  ReleaseRun,
   StageId,
+  StageStatus,
 } from '@ai-workspace-lab/release-orchestrator-core';
 
+const execFileAsync = promisify(execFile);
+
 const MAX_BODY_BYTES = 256 * 1024;
+const STALE_RUN_THRESHOLD_MS = 120_000;
+const CI_CACHE_TTL_MS = 5_000;
+const GH_TIMEOUT_MS = 5_000;
+
 const EXCLUDED_HARMONY_ALIASES = new Set([
   'harmonyos',
   'harmony',
@@ -24,12 +35,121 @@ const EXCLUDED_HARMONY_ALIASES = new Set([
   'hap',
 ]);
 
+export const STAGE_CATALOG: ReadonlyArray<{
+  id: StageId;
+  order: number;
+  label: string;
+  labelZh: string;
+}> = [
+  { id: 'preflight', order: 1, label: 'Preflight', labelZh: '发布前预检' },
+  { id: 'tag_and_freeze', order: 2, label: 'Tag & Freeze', labelZh: '打标与冻结' },
+  { id: 'build_and_sign', order: 3, label: 'Build & Sign', labelZh: '多端构建签名' },
+  { id: 'store_upload', order: 4, label: 'Store Upload', labelZh: '商店提审上传' },
+  { id: 'publish_artifacts', order: 5, label: 'Publish Artifacts', labelZh: '发布下载产物' },
+  {
+    id: 'sync_distribution_and_gitops',
+    order: 6,
+    label: 'Sync Distribution & GitOps',
+    labelZh: '同步分发与 GitOps',
+  },
+  { id: 'verify_and_announce', order: 7, label: 'Verify & Announce', labelZh: '校验与发布公告' },
+];
+
+export interface StageDetailProgress {
+  id: StageId;
+  order: number;
+  label: string;
+  labelZh: string;
+  status: StageStatus;
+  isCurrent: boolean;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+  message?: string;
+  error?: string;
+  logs: string[];
+}
+
+export interface PlatformDetailRow {
+  platform: PlatformId;
+  enabled: boolean;
+  status: StageStatus;
+  storeUploadStatus?: string;
+  files: Array<{
+    name: string;
+    format: string;
+    sha256: string;
+    sizeBytes?: number;
+  }>;
+  error?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+}
+
+export interface RunProgressSummary {
+  completedStages: number;
+  totalStages: number;
+  percent: number;
+  elapsedMs: number;
+  isStale: boolean;
+  activeStageLabel: string;
+  activeStageLabelZh: string;
+}
+
+export interface LiveCiStep {
+  number: number;
+  name: string;
+  status: string;
+  conclusion: string;
+  durationMs?: number;
+}
+
+export interface LiveCiJob {
+  id: number;
+  name: string;
+  shortName: string;
+  platform?: PlatformId | 'prepare' | 'publish' | 'other';
+  status: string;
+  conclusion: string;
+  startedAt?: string;
+  completedAt?: string;
+  durationMs?: number;
+  url?: string;
+  completedSteps: number;
+  totalSteps: number;
+  activeStepName?: string;
+  failedStepName?: string;
+  steps: LiveCiStep[];
+}
+
+export interface LiveCiSnapshot {
+  available: boolean;
+  reason?: string;
+  repo?: string;
+  workflowRunId?: number;
+  displayTitle?: string;
+  status?: string;
+  conclusion?: string;
+  url?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  fetchedAt: string;
+  jobs: LiveCiJob[];
+}
+
+export type CiProbeFn = (
+  run: ReleaseRun,
+  project: ReleaseProjectConfig | undefined,
+) => Promise<LiveCiSnapshot>;
+
 export interface AgySidecarOptions {
   orchestrator?: ReleaseOrchestratorApi;
   port?: number;
   host?: string;
   uiToken?: string;
   silent?: boolean;
+  ciProbe?: CiProbeFn;
 }
 
 export interface AgySidecarHandle {
@@ -37,6 +157,317 @@ export interface AgySidecarHandle {
   port: number;
   url: string;
   close: () => Promise<void>;
+}
+
+function parseTimestampMs(iso?: string): number | undefined {
+  if (!iso) {
+    return undefined;
+  }
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+function computeDurationMs(startIso?: string, endIso?: string): number | undefined {
+  const startMs = parseTimestampMs(startIso);
+  if (startMs === undefined) {
+    return undefined;
+  }
+  const endMs = parseTimestampMs(endIso) ?? Date.now();
+  return Math.max(0, endMs - startMs);
+}
+
+export function computeRunProgress(
+  run: ReleaseRun,
+  project?: ReleaseProjectConfig,
+  nowMs: number = Date.now(),
+): {
+  summary: RunProgressSummary;
+  stageDetails: StageDetailProgress[];
+  platformRows: PlatformDetailRow[];
+} {
+  const stageDetails: StageDetailProgress[] = STAGE_CATALOG.map((meta) => {
+    const rec = run.stages?.[meta.id];
+    const status: StageStatus = rec?.status ?? 'pending';
+    const durationMs =
+      rec?.startedAt !== undefined
+        ? status === 'running'
+          ? computeDurationMs(rec.startedAt, undefined)
+          : rec.finishedAt
+            ? computeDurationMs(rec.startedAt, rec.finishedAt)
+            : undefined
+        : undefined;
+    return {
+      id: meta.id,
+      order: meta.order,
+      label: meta.label,
+      labelZh: meta.labelZh,
+      status,
+      isCurrent: run.currentStage === meta.id,
+      startedAt: rec?.startedAt,
+      finishedAt: rec?.finishedAt,
+      durationMs,
+      message: rec?.message,
+      error: rec?.error,
+      logs: Array.isArray(rec?.logs) ? [...rec.logs] : [],
+    };
+  });
+
+  const totalStages = STAGE_CATALOG.length;
+  const completedStages = stageDetails.filter(
+    (s) => s.status === 'passed' || s.status === 'skipped',
+  ).length;
+  const hasRunningStage = stageDetails.some((s) => s.status === 'running');
+
+  let percent: number;
+  if (run.status === 'succeeded') {
+    percent = 100;
+  } else {
+    const units = completedStages + (run.status === 'running' && hasRunningStage ? 0.5 : 0);
+    const raw = Math.round((units / totalStages) * 100);
+    percent = run.status === 'running' ? Math.min(95, raw) : raw;
+  }
+
+  const createdMs = parseTimestampMs(run.createdAt) ?? nowMs;
+  const finishedMs = parseTimestampMs(run.finishedAt);
+  const elapsedMs = Math.max(0, (finishedMs ?? nowMs) - createdMs);
+  const updatedMs = parseTimestampMs(run.updatedAt) ?? createdMs;
+  const isStale = run.status === 'running' && nowMs - updatedMs > STALE_RUN_THRESHOLD_MS;
+
+  const activeMeta =
+    STAGE_CATALOG.find((m) => m.id === run.currentStage) ??
+    STAGE_CATALOG.find((m) => stageDetails.find((d) => d.id === m.id && d.status === 'running')) ??
+    STAGE_CATALOG[0];
+
+  const platformRows: PlatformDetailRow[] = SUPPORTED_PLATFORMS.map((platform) => {
+    const artifact = run.platformArtifacts?.[platform];
+    const selectedInRun = run.platforms.includes(platform);
+    const enabled = project?.platforms?.[platform]?.enabled ?? selectedInRun;
+    const defaultStatus: StageStatus = selectedInRun ? 'pending' : 'skipped';
+    const status: StageStatus = artifact?.status ?? defaultStatus;
+    const durationMs =
+      artifact?.startedAt !== undefined
+        ? computeDurationMs(artifact.startedAt, artifact.finishedAt)
+        : undefined;
+    return {
+      platform,
+      enabled,
+      status,
+      storeUploadStatus: artifact?.storeUploadStatus,
+      files: Array.isArray(artifact?.files)
+        ? artifact.files.map((f) => ({
+            name: f.name,
+            format: f.format,
+            sha256: f.sha256,
+            sizeBytes: f.sizeBytes,
+          }))
+        : [],
+      error: artifact?.error,
+      startedAt: artifact?.startedAt,
+      finishedAt: artifact?.finishedAt,
+      durationMs,
+    };
+  });
+
+  return {
+    summary: {
+      completedStages,
+      totalStages,
+      percent,
+      elapsedMs,
+      isStale,
+      activeStageLabel: activeMeta.label,
+      activeStageLabelZh: activeMeta.labelZh,
+    },
+    stageDetails,
+    platformRows,
+  };
+}
+
+function cleanCiJobShortName(name: string): string {
+  const firstLine = name.split(/\r?\n/)[0]?.trim() || name.trim() || 'job';
+  return firstLine.length > 64 ? `${firstLine.slice(0, 61)}...` : firstLine;
+}
+
+function inferCiJobPlatform(name: string): LiveCiJob['platform'] {
+  const firstLine = (name.split(/\r?\n/)[0] ?? name).toLowerCase();
+  if (/\bios\b|iphoneos/.test(firstLine)) return 'ios';
+  if (/\bmacos\b/.test(firstLine)) return 'macos';
+  if (/\bwindows\b/.test(firstLine)) return 'windows';
+  if (/\blinux\b/.test(firstLine)) return 'linux';
+  if (/\bandroid\b/.test(firstLine)) return 'android';
+  if (/\bprepare\b/.test(firstLine)) return 'prepare';
+  if (/\bpublish\b|\bsync-release-matrix\b|^release$/.test(firstLine)) return 'publish';
+  return 'other';
+}
+
+interface GhStepPayload {
+  number?: number;
+  name?: string;
+  status?: string;
+  conclusion?: string;
+  startedAt?: string;
+  completedAt?: string;
+}
+
+interface GhJobPayload {
+  databaseId?: number;
+  name?: string;
+  status?: string;
+  conclusion?: string;
+  startedAt?: string;
+  completedAt?: string;
+  url?: string;
+  steps?: GhStepPayload[];
+}
+
+interface GhRunViewPayload {
+  databaseId?: number;
+  displayTitle?: string;
+  status?: string;
+  conclusion?: string;
+  url?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  jobs?: GhJobPayload[];
+}
+
+export function createCachedGitHubCiProbe(): CiProbeFn {
+  const cache = new Map<string, { expiresAt: number; snapshot: LiveCiSnapshot }>();
+
+  return async (run: ReleaseRun, project: ReleaseProjectConfig | undefined): Promise<LiveCiSnapshot> => {
+    const fetchedAt = new Date().toISOString();
+    if (run.dryRun) {
+      return { available: false, reason: 'dry-run mode', fetchedAt, jobs: [] };
+    }
+    if (run.backend !== 'github-actions') {
+      return { available: false, reason: 'non-github-actions backend', fetchedAt, jobs: [] };
+    }
+    const repo = project?.appRepo?.trim();
+    if (!repo) {
+      return { available: false, reason: 'missing project appRepo', fetchedAt, jobs: [] };
+    }
+
+    const cached = cache.get(run.runId);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.snapshot;
+    }
+
+    try {
+      let workflowRunId: number | undefined;
+      const urlMatch = run.workflowRunUrl?.match(/\/actions\/runs\/(\d+)/);
+      if (urlMatch) {
+        workflowRunId = Number(urlMatch[1]);
+      }
+
+      if (!workflowRunId) {
+        const { stdout: listOut } = await execFileAsync(
+          'gh',
+          [
+            'run',
+            'list',
+            '--repo',
+            repo,
+            '--branch',
+            run.tag,
+            '--limit',
+            '3',
+            '--json',
+            'databaseId,displayTitle,status,conclusion,url,createdAt,updatedAt',
+          ],
+          { timeout: GH_TIMEOUT_MS, maxBuffer: 1024 * 1024 },
+        );
+        const listRuns = JSON.parse(listOut || '[]') as Array<{ databaseId?: number }>;
+        if (Array.isArray(listRuns) && listRuns.length > 0 && typeof listRuns[0]?.databaseId === 'number') {
+          workflowRunId = listRuns[0].databaseId;
+        }
+      }
+
+      if (!workflowRunId) {
+        const emptySnap: LiveCiSnapshot = {
+          available: false,
+          reason: `No GitHub Actions run found for ${repo} @ ${run.tag}`,
+          repo,
+          fetchedAt,
+          jobs: [],
+        };
+        cache.set(run.runId, { expiresAt: Date.now() + CI_CACHE_TTL_MS, snapshot: emptySnap });
+        return emptySnap;
+      }
+
+      const { stdout: viewOut } = await execFileAsync(
+        'gh',
+        [
+          'run',
+          'view',
+          String(workflowRunId),
+          '--repo',
+          repo,
+          '--json',
+          'databaseId,displayTitle,status,conclusion,url,createdAt,updatedAt,jobs',
+        ],
+        { timeout: GH_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
+      );
+
+      const raw = JSON.parse(viewOut || '{}') as GhRunViewPayload;
+      const jobs: LiveCiJob[] = (raw.jobs ?? []).map((j) => {
+        const jobName = String(j.name ?? 'job');
+        const steps: LiveCiStep[] = (j.steps ?? []).map((s, idx) => ({
+          number: typeof s.number === 'number' ? s.number : idx + 1,
+          name: String(s.name ?? `Step ${idx + 1}`),
+          status: String(s.status ?? 'pending'),
+          conclusion: String(s.conclusion ?? ''),
+          durationMs: computeDurationMs(s.startedAt, s.completedAt),
+        }));
+        const completedSteps = steps.filter((s) => s.status === 'completed').length;
+        const activeStep = steps.find((s) => s.status === 'in_progress');
+        const failedStep = steps.find((s) => s.conclusion === 'failure' || s.conclusion === 'cancelled');
+        return {
+          id: typeof j.databaseId === 'number' ? j.databaseId : 0,
+          name: jobName,
+          shortName: cleanCiJobShortName(jobName),
+          platform: inferCiJobPlatform(jobName),
+          status: String(j.status ?? 'unknown'),
+          conclusion: String(j.conclusion ?? ''),
+          startedAt: j.startedAt,
+          completedAt: j.completedAt,
+          durationMs: computeDurationMs(j.startedAt, j.completedAt),
+          url: j.url,
+          completedSteps,
+          totalSteps: steps.length,
+          activeStepName: activeStep?.name,
+          failedStepName: failedStep?.name,
+          steps,
+        };
+      });
+
+      const snapshot: LiveCiSnapshot = {
+        available: true,
+        repo,
+        workflowRunId: raw.databaseId ?? workflowRunId,
+        displayTitle: raw.displayTitle,
+        status: raw.status,
+        conclusion: raw.conclusion,
+        url: raw.url,
+        createdAt: raw.createdAt,
+        updatedAt: raw.updatedAt,
+        fetchedAt,
+        jobs,
+      };
+      cache.set(run.runId, { expiresAt: Date.now() + CI_CACHE_TTL_MS, snapshot });
+      return snapshot;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const failSnap: LiveCiSnapshot = {
+        available: false,
+        reason: redactSecrets(msg),
+        repo,
+        fetchedAt,
+        jobs: [],
+      };
+      cache.set(run.runId, { expiresAt: Date.now() + CI_CACHE_TTL_MS, snapshot: failSnap });
+      return failSnap;
+    }
+  };
 }
 
 function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
@@ -219,23 +650,26 @@ function buildSidecarHtml(): string {
     font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
   }
   body { display: flex; flex-direction: column; overflow: hidden; }
+  a { color: var(--primary); text-decoration: none; }
+  a:hover { text-decoration: underline; }
   .hd {
     padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--panel);
     display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;
   }
   .hd-title { font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 6px; }
-  .hd-actions { display: flex; gap: 6px; flex-shrink: 0; }
+  .hd-actions { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
   .platforms-bar {
     display: flex; gap: 4px; padding: 6px 12px; border-bottom: 1px solid var(--border);
-    background: var(--bg); flex-wrap: wrap; flex-shrink: 0;
+    background: var(--bg); flex-wrap: wrap; align-items: center; justify-content: space-between; flex-shrink: 0;
   }
   .pill {
     font-size: 10.5px; padding: 1px 7px; border-radius: 999px; font-weight: 600;
-    background: var(--badge-bg); color: var(--badge-fg);
+    background: var(--badge-bg); color: var(--badge-fg); display: inline-flex; align-items: center; gap: 4px;
   }
   .pill.ok { background: var(--ok-bg); color: var(--ok-fg); }
   .pill.warn { background: var(--warn-bg); color: var(--warn-fg); }
   .pill.err { background: var(--err-bg); color: var(--err-fg); }
+  .pill.muted { background: var(--panel); color: var(--muted); border: 1px solid var(--border); }
   .tabs { display: flex; border-bottom: 1px solid var(--border); background: var(--bg); flex-shrink: 0; }
   .tab {
     flex: 1; text-align: center; padding: 8px 4px; cursor: pointer; font-weight: 600;
@@ -245,6 +679,7 @@ function buildSidecarHtml(): string {
   .status-line {
     padding: 5px 12px; font-size: 11.5px; color: var(--muted); border-bottom: 1px solid var(--border);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
   }
   .status-line.ok { color: var(--ok-fg); }
   .status-line.err { color: var(--err-fg); }
@@ -253,7 +688,7 @@ function buildSidecarHtml(): string {
     background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px;
     display: flex; flex-direction: column; gap: 8px;
   }
-  .card-hd { font-weight: 600; font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; }
+  .card-hd { font-weight: 600; font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; }
   .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .lbl { font-size: 11px; color: var(--muted); display: block; margin-bottom: 2px; }
@@ -262,25 +697,105 @@ function buildSidecarHtml(): string {
     border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit;
   }
   button {
-    height: 27px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--border);
-    background: var(--panel); color: var(--text); font: inherit; font-weight: 500; cursor: pointer;
+    height: 26px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--panel); color: var(--text); font: inherit; font-size: 11.5px; font-weight: 500; cursor: pointer;
   }
+  button:hover { filter: brightness(0.97); }
   button.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); font-weight: 600; }
+  button.danger { background: var(--err-bg); border-color: transparent; color: var(--err-fg); }
   button:disabled { opacity: 0.55; cursor: not-allowed; }
   .chk-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-size: 11.5px; }
   .chk-row label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
-  .stages { display: flex; gap: 3px; flex-wrap: wrap; }
-  .stage-tag { font-size: 10px; padding: 2px 5px; border-radius: 4px; border: 1px solid var(--border); color: var(--muted); }
-  .stage-tag.succeeded { background: var(--ok-bg); color: var(--ok-fg); border-color: transparent; }
+  .run-card {
+    border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px;
+    background: var(--bg); display: flex; flex-direction: column; gap: 6px;
+    transition: border-color 0.15s ease;
+  }
+  .run-card:hover { border-color: var(--primary); }
+  .run-clickable { cursor: pointer; }
+  .prog-row { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
+  .prog-track {
+    flex: 1; height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; min-width: 60px;
+  }
+  .prog-fill {
+    height: 100%; border-radius: 999px; background: var(--primary); transition: width 0.25s ease;
+  }
+  .prog-fill.ok { background: #16a34a; }
+  .prog-fill.err { background: #dc2626; }
+  .prog-fill.running {
+    background: linear-gradient(90deg, #0284c7, #38bdf8, #0284c7);
+    background-size: 200% 100%;
+    animation: progMove 1.4s linear infinite;
+  }
+  @keyframes progMove {
+    0% { background-position: 0% 0%; }
+    100% { background-position: 200% 0%; }
+  }
+  .live-dot {
+    width: 7px; height: 7px; border-radius: 999px; background: #f59e0b; display: inline-block;
+    animation: pulseDot 1.3s ease-in-out infinite;
+  }
+  @keyframes pulseDot {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.4; transform: scale(0.85); }
+  }
+  .stages { display: flex; gap: 4px; flex-wrap: wrap; }
+  .stage-tag {
+    font-size: 10.5px; padding: 2px 6px; border-radius: 5px; border: 1px solid var(--border);
+    color: var(--muted); background: var(--card); cursor: pointer; user-select: none;
+  }
+  .stage-tag:hover { border-color: var(--primary); }
+  .stage-tag.passed, .stage-tag.succeeded { background: var(--ok-bg); color: var(--ok-fg); border-color: transparent; }
   .stage-tag.failed { background: var(--err-bg); color: var(--err-fg); border-color: transparent; }
-  .stage-tag.running { background: var(--warn-bg); color: var(--warn-fg); border-color: transparent; }
+  .stage-tag.running { background: var(--warn-bg); color: var(--warn-fg); border-color: transparent; font-weight: 600; }
+  .stage-tag.skipped { border-style: dashed; opacity: 0.75; }
+  .plat-mini { display: flex; gap: 4px; flex-wrap: wrap; }
+  .plat-chip {
+    font-size: 10px; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--border); color: var(--muted);
+  }
+  .plat-chip.passed { background: var(--ok-bg); color: var(--ok-fg); border-color: transparent; }
+  .plat-chip.failed { background: var(--err-bg); color: var(--err-fg); border-color: transparent; }
+  .plat-chip.running { background: var(--warn-bg); color: var(--warn-fg); border-color: transparent; }
+  .detail-nav {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 10px; border-radius: 8px; background: var(--panel); border: 1px solid var(--border);
+    position: sticky; top: 0; z-index: 5;
+  }
+  .stage-item {
+    border: 1px solid var(--border); border-radius: 7px; background: var(--bg); overflow: hidden;
+  }
+  .stage-hd {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 7px 9px; cursor: pointer; user-select: none;
+  }
+  .stage-hd:hover { background: var(--panel); }
+  .stage-body {
+    border-top: 1px solid var(--border); padding: 8px 9px; background: var(--card);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .ci-job {
+    border: 1px solid var(--border); border-radius: 7px; background: var(--bg); overflow: hidden;
+  }
+  .ci-job-hd {
+    display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; cursor: pointer; user-select: none;
+  }
+  .ci-job-hd:hover { background: var(--panel); }
+  .ci-steps {
+    border-top: 1px solid var(--border); padding: 6px 9px; background: var(--card);
+    display: flex; flex-direction: column; gap: 3px; font-size: 11px;
+  }
+  .ci-step-row { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+  .alert-err {
+    padding: 7px 9px; border-radius: 6px; background: var(--err-bg); color: var(--err-fg);
+    font-size: 11.5px; word-break: break-word;
+  }
   pre {
     margin: 0; padding: 8px; border-radius: 6px; background: var(--panel); border: 1px solid var(--border);
     max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word;
     font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
   }
   table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
-  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--border); }
+  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
   th { color: var(--muted); font-weight: 600; }
   .empty { color: var(--muted); text-align: center; padding: 14px 6px; font-size: 12px; }
   .hidden { display: none !important; }
@@ -291,23 +806,28 @@ function buildSidecarHtml(): string {
     <div class="hd-title">Release Ops <span class="pill">AGY Sidecar</span></div>
     <div class="hd-actions">
       <button onclick="initXConnect()">Init XConnect</button>
-      <button onclick="loadState()">刷新</button>
+      <button onclick="refreshCurrent()">刷新</button>
     </div>
   </div>
   <div class="platforms-bar" id="platforms-bar">
-    <span class="pill">macos</span>
-    <span class="pill">windows</span>
-    <span class="pill">linux</span>
-    <span class="pill">ios</span>
-    <span class="pill">android</span>
-    <span class="pill warn">HarmonyOS Excluded</span>
+    <div class="row" style="gap:4px;">
+      <span class="pill">macos</span>
+      <span class="pill">windows</span>
+      <span class="pill">linux</span>
+      <span class="pill">ios</span>
+      <span class="pill">android</span>
+      <span class="pill warn">HarmonyOS Excluded</span>
+    </div>
+    <label style="font-size:11px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:var(--muted);">
+      <input type="checkbox" id="autopoll-check" checked onchange="syncPollTimer()"> 自动轮询 5s
+    </label>
   </div>
-  <div class="tabs">
+  <div class="tabs" id="main-tabs">
     <button class="tab active" id="tab-releases" onclick="setTab('releases')">发版 / Runs</button>
     <button class="tab" id="tab-preflight" onclick="setTab('preflight')">预检与守卫</button>
     <button class="tab" id="tab-ledger" onclick="setTab('ledger')">账本 / Ledger</button>
   </div>
-  <div class="status-line" id="status-line">正在加载状态...</div>
+  <div class="status-line" id="status-line"><span>正在加载状态...</span></div>
 
   <div class="main">
     <div id="view-releases" style="display:flex;flex-direction:column;gap:10px;">
@@ -320,15 +840,15 @@ function buildSidecarHtml(): string {
           </div>
           <div>
             <span class="lbl">Tag</span>
-            <input type="text" id="tag-input" value="v1.2.0" placeholder="v1.2.0">
+            <input type="text" id="tag-input" value="v1.1.5-28" placeholder="v1.1.5-28">
           </div>
           <div>
             <span class="lbl">Version</span>
-            <input type="text" id="version-input" value="1.2.0" placeholder="1.2.0">
+            <input type="text" id="version-input" value="1.1.5" placeholder="1.1.5">
           </div>
           <div>
             <span class="lbl">Build #</span>
-            <input type="number" id="build-input" value="27" min="1">
+            <input type="number" id="build-input" value="28" min="1">
           </div>
         </div>
         <div class="chk-row" id="platform-checks">
@@ -351,19 +871,64 @@ function buildSidecarHtml(): string {
       </div>
 
       <div class="card">
-        <div class="card-hd"><span>发版记录 / Active & Recent Runs</span><span id="runs-count" class="pill">0</span></div>
-        <div id="runs-list"><div class="empty">暂无运行记录</div></div>
+        <div class="card-hd">
+          <span>发版记录 / 点击任意卡片下钻进度</span>
+          <span id="runs-count" class="pill">0</span>
+        </div>
+        <div id="runs-list" style="display:flex;flex-direction:column;gap:8px;"><div class="empty">暂无运行记录</div></div>
       </div>
 
       <div class="card hidden" id="drawer-card">
         <div class="card-hd">
           <span id="drawer-title">输出预览</span>
           <div class="row">
-            <button onclick="copyDrawer()">复制</button>
-            <button onclick="closeDrawer()">关闭</button>
+            <button onclick="copyDrawer('drawer-body')">复制</button>
+            <button onclick="closeDrawer('drawer-card')">关闭</button>
           </div>
         </div>
         <pre id="drawer-body"></pre>
+      </div>
+    </div>
+
+    <div id="view-run-detail" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+      <div class="detail-nav">
+        <div class="row">
+          <button onclick="closeRunDetail()">← 返回列表</button>
+          <strong id="detail-title">-</strong>
+          <span id="detail-status-pill" class="pill">-</span>
+        </div>
+        <button onclick="refreshRunDetail(true)">刷新实时进度</button>
+      </div>
+
+      <div class="card" id="detail-summary-card"></div>
+
+      <div class="card" id="detail-ci-card">
+        <div class="card-hd">
+          <span>实时 GitHub Actions CI 下钻</span>
+          <button onclick="refreshRunDetail(true)">刷新 CI</button>
+        </div>
+        <div id="detail-ci-body"><div class="empty">加载中...</div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd"><span>7 阶段执行时间线与日志 (点击展开日志)</span></div>
+        <div id="detail-stages-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd"><span>五端构建产物与商店上传状态</span></div>
+        <div id="detail-platforms-table"></div>
+      </div>
+
+      <div class="card hidden" id="detail-drawer-card">
+        <div class="card-hd">
+          <span id="detail-drawer-title">输出预览</span>
+          <div class="row">
+            <button onclick="copyDrawer('detail-drawer-body')">复制</button>
+            <button onclick="closeDrawer('detail-drawer-card')">关闭</button>
+          </div>
+        </div>
+        <pre id="detail-drawer-body"></pre>
       </div>
     </div>
 
@@ -421,6 +986,12 @@ function buildSidecarHtml(): string {
 const params = new URLSearchParams(window.location.search);
 const sidecarToken = params.get('token') || '';
 let cachedState = null;
+let activeTab = 'releases';
+let selectedRunId = null;
+let currentDetail = null;
+const expandedStages = new Set();
+const expandedCiJobs = new Set();
+let pollTimer = null;
 
 function setStatus(msg, kind) {
   const el = document.getElementById('status-line');
@@ -429,10 +1000,14 @@ function setStatus(msg, kind) {
 }
 
 function setTab(name) {
+  activeTab = name;
+  selectedRunId = null;
+  document.getElementById('view-run-detail').classList.add('hidden');
   for (const id of ['releases', 'preflight', 'ledger']) {
     document.getElementById('tab-' + id).classList.toggle('active', id === name);
     document.getElementById('view-' + id).classList.toggle('hidden', id !== name);
   }
+  syncPollTimer();
 }
 
 async function apiFetch(path, opts = {}) {
@@ -472,6 +1047,37 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+function fmtDuration(ms) {
+  if (ms === undefined || ms === null || !Number.isFinite(ms)) return '-';
+  const totalSec = Math.max(0, Math.round(ms / 1000));
+  if (totalSec < 60) return totalSec + 's';
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return min + 'm ' + sec + 's';
+}
+
+function fmtBytes(bytes) {
+  if (!bytes || !Number.isFinite(bytes)) return '';
+  if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  if (bytes >= 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  return bytes + ' B';
+}
+
+function statusPillClass(status) {
+  if (status === 'succeeded' || status === 'passed' || status === 'success') return 'ok';
+  if (status === 'failed' || status === 'failure' || status === 'timed_out') return 'err';
+  if (status === 'running' || status === 'in_progress' || status === 'queued') return 'warn';
+  return 'muted';
+}
+
+function stageIcon(status) {
+  if (status === 'passed' || status === 'succeeded') return '✓';
+  if (status === 'failed') return '✕';
+  if (status === 'running') return '●';
+  if (status === 'skipped') return '–';
+  return '○';
+}
+
 function renderProjects(projects) {
   const sel = document.getElementById('project-select');
   const prev = sel.value;
@@ -505,27 +1111,265 @@ function renderRuns(runs) {
     document.getElementById('runs-list').innerHTML = '<div class="empty">暂无运行记录，请先选择参数并点击 Start Run</div>';
     return;
   }
+  const catalog = (cachedState && cachedState.stageCatalog) || [];
   document.getElementById('runs-list').innerHTML = runs.map((r) => {
-    const cls = r.status === 'succeeded' ? 'ok' : r.status === 'failed' ? 'err' : 'warn';
-    const stageBadges = (cachedState && cachedState.stages || []).map((st) => {
+    const prog = r.progress || { completedStages: 0, totalStages: 7, percent: 0, elapsedMs: 0, isStale: false };
+    const cls = statusPillClass(r.status);
+    const fillCls = r.status === 'succeeded' ? 'ok' : r.status === 'failed' ? 'err' : r.status === 'running' ? 'running' : '';
+    const stageBadges = (catalog.length ? catalog.map((c) => c.id) : Object.keys(r.stages || {})).map((st) => {
       const stStatus = r.stages && r.stages[st] ? r.stages[st].status : 'pending';
-      return '<span class="stage-tag ' + esc(stStatus) + '">' + esc(st) + '</span>';
+      return '<span class="stage-tag ' + esc(stStatus) + '" onclick="event.stopPropagation();openRunDetail(\\'' + esc(r.runId) + '\\', \\'' + esc(st) + '\\')">' + stageIcon(stStatus) + ' ' + esc(st) + '</span>';
     }).join('');
-    return '<div style="border-top:1px solid var(--border);padding:8px 0;">' +
-      '<div class="row" style="justify-content:space-between;">' +
-        '<div><strong>' + esc(r.tag) + '</strong> <span style="color:var(--muted);">#' + esc(r.buildNumber) + ' · ' + esc(r.projectId) + (r.dryRun ? ' · dryRun' : '') + '</span></div>' +
-        '<span class="pill ' + cls + '">' + esc(r.status) + '</span>' +
+    const platMini = (r.platforms || []).map((p) => {
+      const art = r.platformArtifacts && r.platformArtifacts[p];
+      const pSt = art ? art.status : (r.status === 'running' && r.currentStage === 'build_and_sign' ? 'running' : 'pending');
+      return '<span class="plat-chip ' + esc(pSt) + '">' + esc(p) + '</span>';
+    }).join('');
+    const canResume = r.status === 'failed' || prog.isStale;
+    return '<div class="run-card">' +
+      '<div class="run-clickable" onclick="openRunDetail(\\'' + esc(r.runId) + '\\')">' +
+        '<div class="row" style="justify-content:space-between;">' +
+          '<div class="row" style="gap:5px;">' +
+            (r.status === 'running' ? '<span class="live-dot"></span>' : '') +
+            '<strong>' + esc(r.tag) + '</strong>' +
+            '<span style="color:var(--muted);">#' + esc(r.buildNumber) + ' · ' + esc(r.projectId) + (r.dryRun ? ' · dryRun' : '') + '</span>' +
+          '</div>' +
+          '<div class="row" style="gap:4px;">' +
+            (prog.isStale ? '<span class="pill warn">心跳过期 · 可接管</span>' : '') +
+            '<span class="pill ' + cls + '">' + esc(r.status) + '</span>' +
+          '</div>' +
+        '</div>' +
+        '<div style="font-size:11px;color:var(--muted);margin:3px 0;">runId: <code>' + esc(r.runId) + '</code> · 阶段: ' + esc(prog.activeStageLabelZh || r.currentStage) + ' · 耗时 ' + fmtDuration(prog.elapsedMs) + '</div>' +
+        '<div class="prog-row">' +
+          '<div class="prog-track"><div class="prog-fill ' + fillCls + '" style="width:' + esc(prog.percent) + '%"></div></div>' +
+          '<span><strong>' + esc(prog.percent) + '%</strong> (' + esc(prog.completedStages) + '/' + esc(prog.totalStages) + ')</span>' +
+        '</div>' +
       '</div>' +
-      '<div style="font-size:11px;color:var(--muted);margin:3px 0;">runId: <code>' + esc(r.runId) + '</code> · currentStage: ' + esc(r.currentStage) + '</div>' +
-      '<div class="stages" style="margin:4px 0;">' + stageBadges + '</div>' +
-      '<div class="row" style="margin-top:6px;">' +
-        '<button onclick="openReviewPack(\\'' + esc(r.runId) + '\\')">Review Pack</button>' +
-        '<button onclick="openAnnounce(\\'' + esc(r.runId) + '\\')">Announce</button>' +
-        (r.status === 'failed' ? '<button class="primary" onclick="resumeRun(\\'' + esc(r.runId) + '\\')">Resume</button>' : '') +
-        (r.status === 'running' || r.status === 'pending' ? '<button onclick="cancelRun(\\'' + esc(r.runId) + '\\')">Cancel</button>' : '') +
+      '<div class="stages">' + stageBadges + '</div>' +
+      '<div class="plat-mini">' + platMini + '</div>' +
+      '<div class="row" style="margin-top:2px;">' +
+        '<button class="primary" onclick="event.stopPropagation();openRunDetail(\\'' + esc(r.runId) + '\\')">详情 / 下钻 ▸</button>' +
+        '<button onclick="event.stopPropagation();openReviewPack(\\'' + esc(r.runId) + '\\')">Review Pack</button>' +
+        '<button onclick="event.stopPropagation();openAnnounce(\\'' + esc(r.runId) + '\\')">Announce</button>' +
+        (canResume ? '<button onclick="event.stopPropagation();resumeRun(\\'' + esc(r.runId) + '\\')">' + (prog.isStale ? '接管恢复' : 'Resume') + '</button>' : '') +
+        (r.status === 'running' || r.status === 'pending' ? '<button class="danger" onclick="event.stopPropagation();cancelRun(\\'' + esc(r.runId) + '\\')">Cancel</button>' : '') +
       '</div>' +
     '</div>';
   }).join('');
+}
+
+async function openRunDetail(runId, focusStageId) {
+  selectedRunId = runId;
+  if (focusStageId) {
+    expandedStages.add(focusStageId);
+  }
+  for (const id of ['releases', 'preflight', 'ledger']) {
+    document.getElementById('view-' + id).classList.add('hidden');
+  }
+  document.getElementById('view-run-detail').classList.remove('hidden');
+  await refreshRunDetail(true);
+  syncPollTimer();
+}
+
+function closeRunDetail() {
+  selectedRunId = null;
+  currentDetail = null;
+  document.getElementById('view-run-detail').classList.add('hidden');
+  document.getElementById('view-' + activeTab).classList.remove('hidden');
+  syncPollTimer();
+}
+
+async function refreshRunDetail(withLiveCi) {
+  if (!selectedRunId) return;
+  try {
+    const query = withLiveCi ? '' : '?live=0';
+    const detail = await apiFetch('/api/runs/' + encodeURIComponent(selectedRunId) + query);
+    currentDetail = detail;
+    renderRunDetail(detail);
+    const p = detail.progress || {};
+    setStatus('下钻: ' + detail.run.tag + ' (' + (p.percent ?? 0) + '% · ' + (p.activeStageLabelZh || detail.run.currentStage) + ')', statusPillClass(detail.run.status) === 'err' ? 'err' : 'ok');
+  } catch (err) {
+    setStatus('加载运行详情失败: ' + err.message, 'err');
+  }
+}
+
+function toggleStageExpand(stageId) {
+  if (expandedStages.has(stageId)) {
+    expandedStages.delete(stageId);
+  } else {
+    expandedStages.add(stageId);
+  }
+  if (currentDetail) renderRunDetailStages(currentDetail.stageDetails || []);
+}
+
+function toggleCiJobExpand(jobKey) {
+  if (expandedCiJobs.has(jobKey)) {
+    expandedCiJobs.delete(jobKey);
+  } else {
+    expandedCiJobs.add(jobKey);
+  }
+  if (currentDetail) renderLiveCi(currentDetail.liveCi);
+}
+
+function renderRunDetail(detail) {
+  const r = detail.run;
+  const p = detail.progress || {};
+  document.getElementById('detail-title').textContent = r.tag + ' #' + r.buildNumber;
+  const pill = document.getElementById('detail-status-pill');
+  pill.textContent = r.status;
+  pill.className = 'pill ' + statusPillClass(r.status);
+
+  const fillCls = r.status === 'succeeded' ? 'ok' : r.status === 'failed' ? 'err' : r.status === 'running' ? 'running' : '';
+  const links = [];
+  if (r.workflowRunUrl) links.push('<a href="' + esc(r.workflowRunUrl) + '" target="_blank" rel="noopener noreferrer">GitHub Actions ↗</a>');
+  if (r.releaseUrl) links.push('<a href="' + esc(r.releaseUrl) + '" target="_blank" rel="noopener noreferrer">GitHub Release ↗</a>');
+  if (r.distributionRunUrl) links.push('<a href="' + esc(r.distributionRunUrl) + '" target="_blank" rel="noopener noreferrer">Distribution CI ↗</a>');
+  if (r.gitopsPrUrl) links.push('<a href="' + esc(r.gitopsPrUrl) + '" target="_blank" rel="noopener noreferrer">GitOps PR ↗</a>');
+
+  const canResume = r.status === 'failed' || p.isStale;
+
+  document.getElementById('detail-summary-card').innerHTML =
+    '<div class="row" style="justify-content:space-between;">' +
+      '<div><strong>' + esc(p.activeStageLabelZh || r.currentStage) + '</strong> <span style="color:var(--muted);">(' + esc(p.activeStageLabel || r.currentStage) + ')</span></div>' +
+      (p.isStale ? '<span class="pill warn">心跳过期 · CLI已脱离</span>' : '') +
+    '</div>' +
+    '<div class="prog-row">' +
+      '<div class="prog-track"><div class="prog-fill ' + fillCls + '" style="width:' + esc(p.percent ?? 0) + '%"></div></div>' +
+      '<span><strong>' + esc(p.percent ?? 0) + '%</strong> (' + esc(p.completedStages ?? 0) + '/' + esc(p.totalStages ?? 7) + ' 阶段)</span>' +
+    '</div>' +
+    '<div style="font-size:11px;color:var(--muted);">' +
+      'runId: <code>' + esc(r.runId) + '</code> · host: ' + esc(r.requestedByHost || '-') + ' · 耗时: ' + fmtDuration(p.elapsedMs) + ' · 更新于: ' + esc(r.updatedAt) +
+    '</div>' +
+    (r.lastError ? '<div class="alert-err"><strong>最近错误:</strong> ' + esc(r.lastError) + '</div>' : '') +
+    (links.length ? '<div class="row" style="font-size:11.5px;">' + links.join(' · ') + '</div>' : '') +
+    '<div class="row" style="margin-top:2px;">' +
+      '<button onclick="openReviewPack(\\'' + esc(r.runId) + '\\', true)">Review Pack</button>' +
+      '<button onclick="openAnnounce(\\'' + esc(r.runId) + '\\', true)">Announce</button>' +
+      (canResume ? '<button class="primary" onclick="resumeRun(\\'' + esc(r.runId) + '\\')">' + (p.isStale ? '接管并继续同步' : 'Resume') + '</button>' : '') +
+      (r.status === 'running' || r.status === 'pending' ? '<button class="danger" onclick="cancelRun(\\'' + esc(r.runId) + '\\')">Cancel</button>' : '') +
+    '</div>';
+
+  // Auto-expand active or failed stage on first open
+  if (expandedStages.size === 0) {
+    const interesting = (detail.stageDetails || []).find((s) => s.status === 'running' || s.status === 'failed') ||
+      (detail.stageDetails || []).find((s) => s.isCurrent);
+    if (interesting) expandedStages.add(interesting.id);
+  }
+
+  renderLiveCi(detail.liveCi);
+  renderRunDetailStages(detail.stageDetails || []);
+  renderRunDetailPlatforms(detail.platformRows || []);
+}
+
+function renderLiveCi(ci) {
+  const el = document.getElementById('detail-ci-body');
+  if (!ci) {
+    el.innerHTML = '<div class="empty">未获取到 CI 状态</div>';
+    return;
+  }
+  if (!ci.available) {
+    el.innerHTML = '<div style="font-size:11.5px;color:var(--muted);">实时 CI 未启用或不可用: ' + esc(ci.reason || 'unavailable') + '</div>';
+    return;
+  }
+  const ciCls = statusPillClass(ci.conclusion || ci.status);
+  const header = '<div class="row" style="justify-content:space-between;margin-bottom:6px;">' +
+    '<div style="font-size:11.5px;"><strong>' + esc(ci.displayTitle || 'GitHub Actions') + '</strong>' +
+      (ci.url ? ' · <a href="' + esc(ci.url) + '" target="_blank" rel="noopener noreferrer">Run #' + esc(ci.workflowRunId) + ' ↗</a>' : '') +
+    '</div>' +
+    '<span class="pill ' + ciCls + '">' + esc(ci.conclusion || ci.status || 'unknown') + '</span>' +
+  '</div>';
+
+  if (!ci.jobs || ci.jobs.length === 0) {
+    el.innerHTML = header + '<div class="empty">暂无 CI Job 记录</div>';
+    return;
+  }
+
+  const jobsHtml = ci.jobs.map((job, idx) => {
+    const jobKey = String(job.id || idx);
+    const expanded = expandedCiJobs.has(jobKey);
+    const jCls = statusPillClass(job.conclusion || job.status);
+    const pct = job.totalSteps > 0 ? Math.round((job.completedSteps / job.totalSteps) * 100) : 0;
+    const fillCls = jCls === 'ok' ? 'ok' : jCls === 'err' ? 'err' : jCls === 'warn' ? 'running' : '';
+    const stepSummary = job.failedStepName
+      ? ('失败步骤: ' + job.failedStepName)
+      : job.activeStepName
+        ? ('当前步骤: ' + job.activeStepName)
+        : (job.completedSteps + '/' + job.totalSteps + ' steps');
+
+    const stepsHtml = expanded
+      ? '<div class="ci-steps">' + (job.steps || []).map((st) => {
+          const sCls = statusPillClass(st.conclusion || st.status);
+          return '<div class="ci-step-row">' +
+            '<span><span class="pill ' + sCls + '" style="font-size:9.5px;padding:0 5px;">' + stageIcon(st.conclusion === 'success' ? 'passed' : st.conclusion === 'failure' ? 'failed' : st.status === 'in_progress' ? 'running' : 'pending') + '</span> #' + esc(st.number) + ' ' + esc(st.name) + '</span>' +
+            '<span style="color:var(--muted);flex-shrink:0;">' + fmtDuration(st.durationMs) + '</span>' +
+          '</div>';
+        }).join('') + '</div>'
+      : '';
+
+    return '<div class="ci-job">' +
+      '<div class="ci-job-hd" onclick="toggleCiJobExpand(\\'' + esc(jobKey) + '\\')">' +
+        '<div class="row" style="justify-content:space-between;">' +
+          '<div class="row" style="gap:5px;">' +
+            '<span class="pill">' + esc(job.platform || 'job') + '</span>' +
+            '<strong style="font-size:11.5px;">' + esc(job.shortName) + '</strong>' +
+          '</div>' +
+          '<span class="pill ' + jCls + '">' + esc(job.conclusion || job.status) + '</span>' +
+        '</div>' +
+        '<div class="prog-row">' +
+          '<div class="prog-track"><div class="prog-fill ' + fillCls + '" style="width:' + esc(pct) + '%"></div></div>' +
+          '<span>' + esc(stepSummary) + ' · ' + fmtDuration(job.durationMs) + ' ' + (expanded ? '▾' : '▸') + '</span>' +
+        '</div>' +
+      '</div>' +
+      stepsHtml +
+    '</div>';
+  }).join('');
+
+  el.innerHTML = header + '<div style="display:flex;flex-direction:column;gap:6px;">' + jobsHtml + '</div>';
+}
+
+function renderRunDetailStages(stageDetails) {
+  document.getElementById('detail-stages-list').innerHTML = stageDetails.map((st) => {
+    const expanded = expandedStages.has(st.id);
+    const cls = statusPillClass(st.status);
+    const logsText = (st.logs && st.logs.length) ? st.logs.join('\\n') : '(当前阶段暂无本地日志输出)';
+    return '<div class="stage-item">' +
+      '<div class="stage-hd" onclick="toggleStageExpand(\\'' + esc(st.id) + '\\')">' +
+        '<div class="row" style="gap:6px;">' +
+          '<span class="pill ' + cls + '">' + stageIcon(st.status) + ' ' + esc(st.order) + '</span>' +
+          '<div><strong>' + esc(st.labelZh) + '</strong> <span style="color:var(--muted);font-size:11px;">' + esc(st.id) + '</span></div>' +
+        '</div>' +
+        '<div class="row" style="gap:5px;font-size:11px;color:var(--muted);">' +
+          (st.durationMs !== undefined ? '<span>' + fmtDuration(st.durationMs) + '</span>' : '') +
+          '<span class="pill muted">' + esc((st.logs || []).length) + ' 日志</span>' +
+          '<span>' + (expanded ? '▾' : '▸') + '</span>' +
+        '</div>' +
+      '</div>' +
+      (expanded
+        ? '<div class="stage-body">' +
+            (st.message ? '<div style="font-size:11.5px;">' + esc(st.message) + '</div>' : '') +
+            (st.error ? '<div class="alert-err">' + esc(st.error) + '</div>' : '') +
+            '<pre>' + esc(logsText) + '</pre>' +
+          '</div>'
+        : '') +
+    '</div>';
+  }).join('');
+}
+
+function renderRunDetailPlatforms(rows) {
+  document.getElementById('detail-platforms-table').innerHTML =
+    '<table><thead><tr><th>平台</th><th>构建状态</th><th>商店上传</th><th>产物文件</th></tr></thead><tbody>' +
+    rows.map((row) => {
+      const filesHtml = (row.files && row.files.length)
+        ? row.files.map((f) => '<div><code>' + esc(f.name) + '</code> <span style="color:var(--muted);">(' + esc(f.format) + (f.sizeBytes ? ', ' + fmtBytes(f.sizeBytes) : '') + ')</span></div>').join('')
+        : '<span style="color:var(--muted);">等待产出</span>';
+      return '<tr>' +
+        '<td><strong>' + esc(row.platform) + '</strong></td>' +
+        '<td><span class="pill ' + statusPillClass(row.status) + '">' + esc(row.status) + '</span>' + (row.error ? '<div style="color:var(--err-fg);font-size:10.5px;">' + esc(row.error) + '</div>' : '') + '</td>' +
+        '<td>' + (row.storeUploadStatus ? '<span class="pill ' + (row.storeUploadStatus === 'uploaded' ? 'ok' : 'muted') + '">' + esc(row.storeUploadStatus) + '</span>' : '-') + '</td>' +
+        '<td>' + filesHtml + '</td>' +
+      '</tr>';
+    }).join('') +
+    '</tbody></table>';
 }
 
 function renderAcp(acp) {
@@ -548,7 +1392,39 @@ function renderLedger(ledger) {
     '</tbody></table>';
 }
 
-async function loadState() {
+function shouldAutoPoll() {
+  const chk = document.getElementById('autopoll-check');
+  if (!chk || !chk.checked) return false;
+  const runs = (cachedState && cachedState.runs) || [];
+  if (runs.some((r) => r.status === 'running' || r.status === 'pending')) return true;
+  if (selectedRunId && currentDetail) {
+    if (currentDetail.run && (currentDetail.run.status === 'running' || currentDetail.run.status === 'pending')) return true;
+    if (currentDetail.liveCi && (currentDetail.liveCi.status === 'in_progress' || currentDetail.liveCi.status === 'queued')) return true;
+  }
+  return false;
+}
+
+function syncPollTimer() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  if (shouldAutoPoll()) {
+    pollTimer = setInterval(() => {
+      void refreshCurrent(true);
+    }, 5000);
+  }
+}
+
+async function refreshCurrent(quiet) {
+  if (selectedRunId) {
+    await refreshRunDetail(true);
+  } else {
+    await loadState(quiet);
+  }
+}
+
+async function loadState(quiet) {
   try {
     const state = await apiFetch('/api/state');
     cachedState = state;
@@ -557,9 +1433,17 @@ async function loadState() {
     renderRuns(state.runs);
     renderAcp(state.acp);
     renderLedger(state.ledger);
-    setStatus('就绪 · 项目 ' + state.projects.length + ' 个 · 运行记录 ' + state.runs.length + ' 条 · 账本 ' + state.ledger.length + ' 条', 'ok');
+    syncPollTimer();
+    if (!selectedRunId) {
+      const runningCnt = (state.runs || []).filter((r) => r.status === 'running').length;
+      setStatus(
+        '就绪 · 项目 ' + state.projects.length + ' · 运行记录 ' + state.runs.length +
+        (runningCnt ? (' (' + runningCnt + ' 个进行中)') : '') + ' · 账本 ' + state.ledger.length,
+        'ok',
+      );
+    }
   } catch (err) {
-    setStatus('加载状态失败: ' + err.message, 'err');
+    if (!quiet) setStatus('加载状态失败: ' + err.message, 'err');
   }
 }
 
@@ -595,7 +1479,7 @@ async function startRun() {
     const run = await apiFetch('/api/runs', { method: 'POST', body: JSON.stringify(p) });
     setStatus('已启动发版 runId=' + run.runId + ' (' + run.status + ')', 'ok');
     await loadState();
-    setTimeout(loadState, 800);
+    await openRunDetail(run.runId);
   } catch (err) {
     setStatus('启动失败: ' + err.message, 'err');
   }
@@ -610,7 +1494,9 @@ async function resumeRun(runId) {
     });
     setStatus('已恢复 runId=' + run.runId + ' (' + run.status + ')', 'ok');
     await loadState();
-    setTimeout(loadState, 800);
+    if (selectedRunId === runId) {
+      await refreshRunDetail(true);
+    }
   } catch (err) {
     setStatus('恢复失败: ' + err.message, 'err');
   }
@@ -621,24 +1507,27 @@ async function cancelRun(runId) {
     await apiFetch('/api/runs/' + encodeURIComponent(runId) + '/cancel', { method: 'POST', body: '{}' });
     setStatus('已取消 runId=' + runId, 'ok');
     await loadState();
+    if (selectedRunId === runId) {
+      await refreshRunDetail(false);
+    }
   } catch (err) {
     setStatus('取消失败: ' + err.message, 'err');
   }
 }
 
-async function openReviewPack(runId) {
+async function openReviewPack(runId, inDetail) {
   try {
     const pack = await apiFetch('/api/runs/' + encodeURIComponent(runId) + '/review-pack', { method: 'POST', body: '{}' });
-    showDrawer('3-Store Review Pack (' + runId + ')', pack.handoffMarkdown || JSON.stringify(pack, null, 2));
+    showDrawer(inDetail ? 'detail-drawer' : 'drawer', '3-Store Review Pack (' + runId + ')', pack.handoffMarkdown || JSON.stringify(pack, null, 2));
   } catch (err) {
     setStatus('生成 Review Pack 失败: ' + err.message, 'err');
   }
 }
 
-async function openAnnounce(runId) {
+async function openAnnounce(runId, inDetail) {
   try {
     const draft = await apiFetch('/api/runs/' + encodeURIComponent(runId) + '/announce', { method: 'POST', body: '{}' });
-    showDrawer('双语公告草稿 (' + draft.tag + ')', '=== 中文 ===\\n' + draft.zh + '\\n\\n=== EN ===\\n' + draft.en);
+    showDrawer(inDetail ? 'detail-drawer' : 'drawer', '双语公告草稿 (' + draft.tag + ')', '=== 中文 ===\\n' + draft.zh + '\\n\\n=== EN ===\\n' + draft.en);
   } catch (err) {
     setStatus('生成公告失败: ' + err.message, 'err');
   }
@@ -662,18 +1551,18 @@ async function runDeviceGuard() {
   }
 }
 
-function showDrawer(title, body) {
-  document.getElementById('drawer-title').textContent = title;
-  document.getElementById('drawer-body').textContent = body;
-  document.getElementById('drawer-card').classList.remove('hidden');
+function showDrawer(prefix, title, body) {
+  document.getElementById(prefix + '-title').textContent = title;
+  document.getElementById(prefix + '-body').textContent = body;
+  document.getElementById(prefix + '-card').classList.remove('hidden');
 }
 
-function closeDrawer() {
-  document.getElementById('drawer-card').classList.add('hidden');
+function closeDrawer(cardId) {
+  document.getElementById(cardId).classList.add('hidden');
 }
 
-async function copyDrawer() {
-  const txt = document.getElementById('drawer-body').textContent || '';
+async function copyDrawer(bodyId) {
+  const txt = document.getElementById(bodyId).textContent || '';
   if (navigator.clipboard) {
     await navigator.clipboard.writeText(txt);
     setStatus('已复制到剪贴板', 'ok');
@@ -696,6 +1585,7 @@ export async function startAgySidecar(
   const requestedPort =
     options.port !== undefined ? options.port : Number.isFinite(envPort) && envPort >= 0 ? envPort : 0;
   const uiToken = (options.uiToken ?? process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN ?? '').trim();
+  const ciProbe = options.ciProbe ?? createCachedGitHubCiProbe();
 
   const html = buildSidecarHtml();
 
@@ -736,8 +1626,16 @@ export async function startAgySidecar(
           orchestrator.listLedgerEntries(),
           orchestrator.getAcpStatus(),
         ]);
+        const projectMap = new Map(projects.map((p) => [p.id, p]));
         const detailedRuns = await Promise.all(
-          runSummaries.slice(0, 20).map(async (s) => (await orchestrator.getRun(s.runId)) ?? s),
+          runSummaries.slice(0, 20).map(async (s) => {
+            const fullRun = await orchestrator.getRun(s.runId);
+            if (!fullRun) {
+              return s;
+            }
+            const { summary } = computeRunProgress(fullRun, projectMap.get(fullRun.projectId));
+            return { ...fullRun, progress: summary };
+          }),
         );
         sendJson(res, 200, {
           ok: true,
@@ -748,6 +1646,53 @@ export async function startAgySidecar(
           acp,
           supportedPlatforms: [...SUPPORTED_PLATFORMS],
           stages: [...RELEASE_STAGES],
+          stageCatalog: STAGE_CATALOG,
+        });
+        return;
+      }
+
+      const runDetailMatch = url.pathname.match(/^\/api\/runs\/([^/]+)$/);
+      if (method === 'GET' && runDetailMatch) {
+        const runId = decodeURIComponent(runDetailMatch[1]);
+        const run = await orchestrator.getRun(runId);
+        if (!run) {
+          sendJson(res, 404, { ok: false, error: `Release run "${runId}" not found.` });
+          return;
+        }
+        const projects = await orchestrator.listProjects();
+        const project = projects.find((p) => p.id === run.projectId);
+        const { summary, stageDetails, platformRows } = computeRunProgress(run, project);
+
+        let liveCi: LiveCiSnapshot;
+        if (url.searchParams.get('live') === '0') {
+          liveCi = {
+            available: false,
+            reason: 'skipped via ?live=0',
+            fetchedAt: new Date().toISOString(),
+            jobs: [],
+          };
+        } else {
+          try {
+            liveCi = await ciProbe(run, project);
+          } catch (probeErr) {
+            const errMsg = probeErr instanceof Error ? probeErr.message : String(probeErr);
+            liveCi = {
+              available: false,
+              reason: redactSecrets(errMsg),
+              fetchedAt: new Date().toISOString(),
+              jobs: [],
+            };
+          }
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          run,
+          project: project ?? null,
+          progress: summary,
+          stageDetails,
+          platformRows,
+          liveCi,
         });
         return;
       }

@@ -17,8 +17,18 @@ import type {
 import { startAgySidecar } from './agy-sidecar.ts';
 import { installAgyPlugin } from './install-agy.ts';
 
-export { startAgySidecar } from './agy-sidecar.ts';
-export type { AgySidecarHandle, AgySidecarOptions } from './agy-sidecar.ts';
+export { computeRunProgress, STAGE_CATALOG, startAgySidecar } from './agy-sidecar.ts';
+export type {
+  AgySidecarHandle,
+  AgySidecarOptions,
+  CiProbeFn,
+  LiveCiJob,
+  LiveCiSnapshot,
+  LiveCiStep,
+  PlatformDetailRow,
+  RunProgressSummary,
+  StageDetailProgress,
+} from './agy-sidecar.ts';
 export { installAgyPlugin } from './install-agy.ts';
 export type { InstallAgyOptions, InstallAgyResult } from './install-agy.ts';
 

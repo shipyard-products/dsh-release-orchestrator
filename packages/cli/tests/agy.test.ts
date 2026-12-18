@@ -12,6 +12,7 @@ import {
   runCli,
   startAgySidecar,
   type AgySidecarHandle,
+  type LiveCiSnapshot,
 } from '../src/index.ts';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..');
@@ -190,6 +191,10 @@ describe('AGY plugin bundle, installer, and sidecar UI', () => {
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.match(html, /Release Ops/);
+    assert.match(html, /\.stage-tag\.passed/);
+    assert.match(html, /view-run-detail/);
+    assert.match(html, /autopoll-check/);
+    assert.match(html, /renderLiveCi/);
 
     const healthRes = await fetch(`${sidecar.url}/healthz`);
     assert.equal(healthRes.status, 200);
@@ -282,6 +287,45 @@ describe('AGY plugin bundle, installer, and sidecar UI', () => {
       await new Promise((r) => setTimeout(r, 25));
     }
 
+    // 7. /api/state includes progress & stageCatalog, and /api/runs/:runId returns drill-down details
+    const stateRes = await fetch(`${sidecar.url}/api/state`);
+    assert.equal(stateRes.status, 200);
+    const stateJson = (await stateRes.json()) as {
+      stageCatalog: Array<{ id: string }>;
+      runs: Array<{
+        runId: string;
+        progress: { completedStages: number; totalStages: number; percent: number };
+      }>;
+    };
+    assert.equal(stateJson.stageCatalog.length, 7);
+    const stateRun = stateJson.runs.find((r) => r.runId === startedRun.runId);
+    assert.ok(stateRun?.progress);
+    assert.equal(stateRun.progress.totalStages, 7);
+    assert.equal(stateRun.progress.completedStages, 7);
+    assert.equal(stateRun.progress.percent, 100);
+
+    const detailRes = await fetch(`${sidecar.url}/api/runs/${encodeURIComponent(startedRun.runId)}?live=0`);
+    assert.equal(detailRes.status, 200);
+    const detailJson = (await detailRes.json()) as {
+      ok: boolean;
+      progress: { percent: number };
+      stageDetails: Array<{ id: string; logs: string[] }>;
+      platformRows: Array<{ platform: string }>;
+      liveCi: LiveCiSnapshot;
+    };
+    assert.equal(detailJson.ok, true);
+    assert.equal(detailJson.progress.percent, 100);
+    assert.equal(detailJson.stageDetails.length, 7);
+    assert.ok(detailJson.stageDetails[0].logs.length > 0);
+    assert.deepEqual(
+      detailJson.platformRows.map((p) => p.platform),
+      ['macos', 'windows', 'linux', 'ios', 'android'],
+    );
+    assert.equal(detailJson.liveCi.available, false);
+
+    const notFoundRes = await fetch(`${sidecar.url}/api/runs/run_nonexistent_12345`);
+    assert.equal(notFoundRes.status, 404);
+
     const packRes = await fetch(
       `${sidecar.url}/api/runs/${encodeURIComponent(startedRun.runId)}/review-pack`,
       { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
@@ -326,5 +370,116 @@ describe('AGY plugin bundle, installer, and sidecar UI', () => {
       body: '{}',
     });
     assert.equal(authRes.status, 200);
+  });
+
+  it('serves liveCi drill-down with secret redaction and fail-open error handling', async () => {
+    const store = new SharedStateStore({ homeDir: join(tempRoot, 'store-ci-probe') });
+    const orchestrator = new ReleaseOrchestrator({ store });
+    const ciSidecar = await startAgySidecar({
+      orchestrator,
+      port: 0,
+      silent: true,
+      ciProbe: async (run) => {
+        if (run.tag === 'v1.2.9') {
+          throw new Error('gh failure with Bearer secret-token-value-123');
+        }
+        return {
+          available: true,
+          repo: 'ai-workspace-xstream/xconnect-app',
+          workflowRunId: 50212427536,
+          displayTitle: 'Build and Release Flutter Packages',
+          status: 'in_progress',
+          fetchedAt: new Date().toISOString(),
+          jobs: [
+            {
+              id: 1,
+              name: 'build (ios, arm64)',
+              shortName: 'build (ios, arm64)',
+              platform: 'ios',
+              status: 'completed',
+              conclusion: 'success',
+              completedSteps: 2,
+              totalSteps: 2,
+              steps: [
+                { number: 1, name: 'Checkout', status: 'completed', conclusion: 'success' },
+                {
+                  number: 2,
+                  name: 'Upload with ghp_1234567890abcdefghijklmnopqrstuvwx',
+                  status: 'completed',
+                  conclusion: 'success',
+                },
+              ],
+            },
+          ],
+        };
+      },
+    });
+
+    try {
+      await fetch(`${ciSidecar.url}/api/init-xconnect`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
+
+      const r1Res = await fetch(`${ciSidecar.url}/api/runs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          projectId: 'xconnect-app',
+          tag: 'v1.2.8',
+          version: '1.2.8',
+          buildNumber: 208,
+          platforms: ['ios'],
+          dryRun: true,
+        }),
+      });
+      const r1 = (await r1Res.json()) as { runId: string };
+      for (let i = 0; i < 40; i += 1) {
+        const s = (await (await fetch(`${ciSidecar.url}/api/runs/${r1.runId}?live=0`)).json()) as {
+          run: { status: string };
+        };
+        if (s.run.status !== 'running' && s.run.status !== 'pending') break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+
+      const d1 = (await (await fetch(`${ciSidecar.url}/api/runs/${r1.runId}`)).json()) as {
+        liveCi: LiveCiSnapshot;
+      };
+      assert.equal(d1.liveCi.available, true);
+      assert.equal(d1.liveCi.jobs.length, 1);
+      assert.equal(d1.liveCi.jobs[0].steps[1].name.includes('ghp_'), false);
+      assert.match(d1.liveCi.jobs[0].steps[1].name, /REDACTED/i);
+
+      const r2Res = await fetch(`${ciSidecar.url}/api/runs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          projectId: 'xconnect-app',
+          tag: 'v1.2.9',
+          version: '1.2.9',
+          buildNumber: 209,
+          platforms: ['ios'],
+          dryRun: true,
+        }),
+      });
+      const r2 = (await r2Res.json()) as { runId: string };
+      for (let i = 0; i < 40; i += 1) {
+        const s = (await (await fetch(`${ciSidecar.url}/api/runs/${r2.runId}?live=0`)).json()) as {
+          run: { status: string };
+        };
+        if (s.run.status !== 'running' && s.run.status !== 'pending') break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+
+      const d2 = (await (await fetch(`${ciSidecar.url}/api/runs/${r2.runId}`)).json()) as {
+        liveCi: LiveCiSnapshot;
+      };
+      assert.equal(d2.liveCi.available, false);
+      assert.equal(d2.liveCi.reason?.includes('secret-token-value-123'), false);
+      assert.match(d2.liveCi.reason ?? '', /REDACTED/i);
+    } finally {
+      await ciSidecar.close();
+    }
   });
 });
