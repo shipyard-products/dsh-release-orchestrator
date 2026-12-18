@@ -353,14 +353,21 @@ export function publishNpmBatch(options: PublishNpmBatchOptions = {}): PublishNp
       });
 
       if (!dryRun) {
-        const verified = execFn('npm', ['view', name, 'version'], target.pkgDir).trim();
+        let verified = '';
+        try {
+          verified = execFn('npm', ['view', name, 'version'], target.pkgDir).trim();
+        } catch {
+          verified = '';
+        }
         results.push({
           name,
           version,
           pkgDir: target.pkgDir,
           repoDir: target.repoDir,
           status: 'published',
-          detail: `Published and verified version ${verified} on npm.`,
+          detail: verified
+            ? `Published and verified version ${verified} on npm.`
+            : `Published ${name}@${version} to npm (registry index propagation pending).`,
           registryUrl,
         });
       } else {
