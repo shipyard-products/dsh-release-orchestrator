@@ -1,0 +1,4 @@
+[mcp_servers.release_orchestrator]
+command = "node"
+args = ["<repo>/packages/mcp-server/src/stdio.ts"]
+startup_timeout_sec = 30

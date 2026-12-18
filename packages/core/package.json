@@ -1,0 +1,18 @@
+{
+  "name": "@ai-workspace-lab/release-orchestrator-core",
+  "version": "0.1.0",
+  "description": "Zero-host-dependency 5-platform (macOS, Windows, Linux, iOS, Android) release orchestration engine, state store, credential probes, and redactor.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/types.ts",
+  "exports": {
+    ".": {
+      "types": "./src/types.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

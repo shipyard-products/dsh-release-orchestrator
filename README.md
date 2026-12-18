@@ -1,76 +1,98 @@
-# `@ai-workspace-lab/dsh-release-orchestrator`
+# dsh-release-orchestrator
 
-Standalone L3 multi-platform deterministic release orchestrator plugin for DeepSeek Harness (`dsh` `0.2.2-rc.5` / Cordis architecture) & XWorkmate.
+Multi-host, zero-external-dependency TypeScript/Node.js release orchestrator for **5 platforms only** (`macos`, `windows`, `linux`, `ios`, `android` — HarmonyOS / OpenHarmony explicitly excluded).
 
-> **Platform Scope**: Covers **macOS, iOS, Android, Windows, and Linux** — HarmonyOS / OHOS is explicitly excluded at both the type and runtime validation layers.
+Runs seamlessly across **DSH (`0.2.2-rc.5`)**, **Antigravity (AGY)**, **Codex**, **Claude Code**, **ChatGPT Custom GPT Actions**, **Grok Build**, and the **CLI**, all sharing a single persistent state store.
 
----
+## Architecture Overview
 
-## Features
+| Layer | Package / Path | Responsibility |
+| --- | --- | --- |
+| Core Engine | [`packages/core`](packages/core/package.json) | 7-stage release engine, `SharedStateStore`, strict 5-platform validation, credential readiness probes, fail-closed secret redactor |
+| CLI | [`packages/cli`](packages/cli/src/cli.ts) | `projects`, `init-xconnect`, `credentials`, `preflight`, `run`, `status`, `resume`, `cancel`, `verify`, `announce`, `install-host` |
+| MCP + HTTP Gateway | [`packages/mcp-server`](packages/mcp-server/src/index.ts) | Stdio MCP server (`src/stdio.ts`) + Bearer-authenticated HTTP/REST gateway (`src/http-gateway.ts`) |
+| DSH Plugin | [`packages/dsh-plugin`](packages/dsh-plugin/package.json) | DSH `0.2.2-rc.5` Cordis host routes, agent tools, web UI panels, and `cordis.patch.yml` |
+| Shared Skill | [`integrations/shared/SKILL.md`](integrations/shared/SKILL.md) | Canonical cross-host agent contract |
+| Host Adapters | [`integrations/`](integrations) | Ready-to-install configs for AGY, Codex/Claude Code, Grok Build, and ChatGPT Actions (`openapi.yaml`) |
+| Project Example | [`examples/xconnect.project.json`](examples/xconnect.project.json) | Reference 5-platform `ReleaseProjectConfig` for `ai-workspace-xstream/xconnect-app` |
 
-1. **7-Stage Deterministic Idempotent State Machine (`ReleaseStateMachine`)**
-   - `preflight`: Git cleanliness & branch check, `pubspec.yaml` (`x.y.z+N`) vs native (`Info.plist`, `PacketTunnel/Info.plist`, `build.gradle`, `Runner.rc`, `nfpm.yaml`, `msix_config`) version parity, tag regex (`vX.Y.Z`, `vX.Y.Z-BUILD`, `vX.Y-YYYY.M.D`), toolchain & credential readiness probe, Vault OIDC `bound_claims` verification, and optional ACP `readonly` compliance audit.
-   - `tag_and_freeze`: Idempotent annotated tag creation and push with SSH→HTTPS remote fallback and exponential backoff retries.
-   - `build_and_sign`: 5-platform parallel execution via `hybrid_self_hosted` (local Mac for macOS/iOS via `fastforge`/`fastlane`/`xcodebuild` + remote SSH/Woodpecker/`ds-harness-remote` nodes for Linux/Windows/Android) or `github_actions` (`gh workflow run --ref <tag> -f release_ref=<tag>`).
-   - `store_upload`: TestFlight (`xcrun altool` / `fastlane pilot`), Google Play (`fastlane supply`), and Microsoft Store `.msix` submission with immutable build monotonicity enforcement.
-   - `publish_artifacts`: GitHub Release asset upload + Cloudflare R2 (`dl.svc.plus`) & Aliyun OSS (`cn-dl.svc.plus`) sync + `release-matrix.json` generation.
-   - `sync_distribution_and_gitops`: Triggers `ai-workspace-infra/distribution` catalog refresh workflow (with actionable Vault OIDC remediation hints on auth failures) and generates/applies `ai-workspace-infra/gitops` `download-channels-configmap.yaml` + `helmrelease.yaml` (`delivery.svc.plus/rollout-revision`) updates.
-   - `verify_and_announce`: Live verification of GitHub Release assets, dual-region `release-matrix.json`, and download page (`https://xconnect.svc.plus/download?product=<id>`), plus sanitized Markdown report (`report.md`) and bilingual ZH/EN announcement drafts.
-   - **Resume & Per-Platform Retry**: Pause on failure and resume from any stage or retry only specific failed platforms without re-running completed work.
+See [`docs/architecture.md`](docs/architecture.md) for full architectural diagrams and protocol details.
 
-2. **ACP / Headless Code Agent Integration (`AcpCodeAgentBridge`)**
-   - Soft-injects `@ai-workspace-lab/dsh-subagent-acp` (`ctx.subagentAcp`) when installed, with a built-in `acp-stdio` / `codex-exec-json` / `gemini-headless` fallback so it works standalone.
-   - Supports `antigravity-acp` (`agy`), `codex-acp` (`codex-acp` / `codex`), `grok-build-acp` (`grok`), and `gemini-acp` (`gemini`).
-   - **Default Build & Test Model Map**:
-     - `codex-acp`: **GPT 6.1 terra (light)** (`model: "gpt-6.1-terra"`, `reasoningEffort: "light"`)
-     - `grok-build-acp`: **Grok 4.7** (`model: "grok-4.7"`)
-     - `antigravity-acp`: **Gemini 4 Hydrogen (low)** (`model: "gemini-4-hydrogen"`, `reasoningEffort: "low"`)
-   - Modes: `readonly` (audit, failure RCA, release notes) and `worktree_repair` (isolated `git worktree` fixes + verification checks).
-   - Strict **Env Scrubbing**: All signing, Apple, ASC, Google Play, Windows PFX, Vault, GitHub, R2, and OSS tokens are stripped from ACP child environments.
+## Quickstart
 
-3. **Fail-Closed Security & Persistence**
-   - State persisted atomically under `$DSH_HOME/data/release-orchestrator/` (`projects.json`, `ledger.json`, `runs/index.json`, `runs/<runId>/run.json`, `logs.ndjson`, `report.md`).
-   - Zero plaintext credentials in DOM, `localStorage`, state files, HTTP responses, or logs.
-   - Immutable ledger (`ledger.json`) blocks overwriting published `(tag, buildNumber)` store builds or artifact SHA256 digests.
-
----
-
-## Standalone Installation
+Requires **Node.js `>= 22.18`** (Node 24 recommended for native TypeScript type-stripping with zero external dependencies).
 
 ```bash
-dsh plugin install @ai-workspace-lab/dsh-release-orchestrator
-# or install into a specific DSH profile via pnpm/npm without modifying dsh-distro core manifests
+# 1. Run full test suite & CLI smoke check
+npm run check
+
+# 2. Initialize the reference XConnect 5-platform project config
+node packages/cli/src/cli.ts init-xconnect
+
+# 3. Check non-secret credential & toolchain readiness
+node packages/cli/src/cli.ts credentials
+
+# 4. Run preflight before tagging or building
+node packages/cli/src/cli.ts preflight \
+  --project xconnect-app \
+  --tag v1.2.0 \
+  --version 1.2.0 \
+  --build 102
+
+# 5. Start a safe dry-run release (returns async Job-Handle runId)
+node packages/cli/src/cli.ts run \
+  --project xconnect-app \
+  --tag v1.2.0 \
+  --version 1.2.0 \
+  --build 102 \
+  --dry-run
+
+# 6. Inspect run status / resume / verify / announce
+node packages/cli/src/cli.ts status <runId>
+node packages/cli/src/cli.ts resume <runId>
+node packages/cli/src/cli.ts verify --project xconnect-app --tag v1.2.0 --dry-run
+node packages/cli/src/cli.ts announce <runId>
 ```
 
----
+## Host Integrations
 
-## HTTP Endpoints (`/plugins/release-orchestrator/*`)
+### 1. Antigravity (AGY)
+- Plugin bundle: [`integrations/agy-plugin/`](integrations/agy-plugin/README.md)
+- Includes `plugin.json`, `mcp.json` (`release-orch-mcp` stdio), skill, and always-on `rules/release-guardrails.md`.
 
-- `GET /plugins/release-orchestrator/projects`
-- `PUT /plugins/release-orchestrator/projects/:id`
-- `GET /plugins/release-orchestrator/acp/status`
-- `POST /plugins/release-orchestrator/runs/preflight`
-- `GET /plugins/release-orchestrator/runs`
-- `POST /plugins/release-orchestrator/runs`
-- `GET /plugins/release-orchestrator/runs/:runId?afterSeq=0`
-- `POST /plugins/release-orchestrator/runs/:runId/resume`
-- `POST /plugins/release-orchestrator/runs/:runId/cancel`
-- `POST /plugins/release-orchestrator/runs/:runId/acp-assist`
-
-## Agent Tools (`ctx.tools`)
-
-- `release_preflight`
-- `release_run`
-- `release_resume`
-- `release_status`
-- `release_verify`
-- `release_acp_dispatch`
-
-## Verification
-
+### 2. Codex & Claude Code
 ```bash
-pnpm run typecheck
-pnpm run test
-pnpm run build
-pnpm run verify
+bash integrations/codex-skill/install.sh
 ```
+- Installs the skill into `~/.agents/skills/release-orchestrator/SKILL.md` and prints the exact snippets from `codex.config.snippet.toml` (`~/.codex/config.toml`) and `claude-mcp.snippet.json` (`.mcp.json` / `~/.claude.json`).
+
+### 3. Grok Build
+```bash
+bash integrations/grok-build/install.sh
+# Optional: pass --register to run `grok mcp add --scope project ...`
+```
+- Installs skill + `/release` slash command (`integrations/grok-build/commands/release.md`) and `.grok/config.toml`.
+
+### 4. ChatGPT Custom GPT Actions
+```bash
+export RELEASE_ORCH_GATEWAY_TOKEN="replace-with-strong-random-token"
+node packages/mcp-server/src/http-gateway.ts
+```
+- Import [`integrations/gpt-actions/openapi.yaml`](integrations/gpt-actions/openapi.yaml) into your Custom GPT Action with **Bearer** authentication pointing at an HTTPS reverse proxy in front of `http-gateway.ts`.
+
+### 5. DSH (`0.2.2-rc.5`)
+- Load `@ai-workspace-lab/dsh-release-orchestrator` (`packages/dsh-plugin`) into your DSH Cordis bundle (`cordis.patch.yml`).
+
+## Shared State Directory
+
+All hosts read and write the same atomic, lock-protected state store:
+- Projects: `~/.config/release-orchestrator/projects.json`
+- Runs: `~/.local/state/release-orchestrator/runs/<runId>.json`
+- Override directory via `RELEASE_ORCH_HOME`.
+
+## Security & Governance Redlines
+
+- **5 Supported Platforms Only**: `macos`, `windows`, `linux`, `ios`, `android`. HarmonyOS / OpenHarmony (`harmonyos`, `ohos`, `hap`) is explicitly excluded and rejected fail-closed.
+- **Zero Plaintext Secrets**: Tokens, passwords, `.p8` keys, and private keys are rejected on input and redacted from all logs/responses. Store only non-secret references (`keychainProfile`, `vaultAddr`, `vaultRoleRef`, `ascKeyIdRef`, `githubAuthMode`).
+- **Fail-Closed HTTP Gateway**: `http-gateway.ts` refuses all `/mcp` and `/api/*` requests (`503`) unless `RELEASE_ORCH_GATEWAY_TOKEN` is configured.
+- **Human Approval Required**: Always validate with `dryRun: true` first; never trigger non-dry-run tag pushes, TestFlight/App Store/Google Play/Microsoft Store uploads, GitHub Releases, or GitOps PRs without explicit human approval.

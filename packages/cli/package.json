@@ -1,0 +1,24 @@
+{
+  "name": "@ai-workspace-lab/release-orchestrator-cli",
+  "version": "0.1.0",
+  "description": "CLI for 5-platform (macOS, Windows, Linux, iOS, Android) release orchestration and AI host installation.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "release-orch": "./src/cli.ts"
+  },
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "@ai-workspace-lab/release-orchestrator-core": "workspace:*"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

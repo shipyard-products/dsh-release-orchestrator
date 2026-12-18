@@ -1,0 +1,21 @@
+{
+  "name": "release-orchestrator",
+  "displayName": "Release Orchestrator",
+  "version": "0.1.0",
+  "description": "Grok Build plugin bundle for 5-platform (macOS, Windows, Linux, iOS, Android) release orchestration with preflight checks, async Job-Handle tracking, resume-on-failure, and fail-closed zero-secret guardrails.",
+  "license": "MIT",
+  "mcpConfig": "./.grok/config.toml",
+  "skills": [
+    "./skills/release-orchestrator/SKILL.md"
+  ],
+  "commands": [
+    "./commands/release.md"
+  ],
+  "supportedPlatforms": [
+    "macos",
+    "windows",
+    "linux",
+    "ios",
+    "android"
+  ]
+}

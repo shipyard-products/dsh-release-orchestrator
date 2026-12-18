@@ -1,0 +1,987 @@
+openapi: 3.1.0
+info:
+  title: Release Orchestrator Gateway API
+  version: 0.1.0
+  description: >
+    HTTP REST gateway for ChatGPT Custom GPT Actions backed by packages/mcp-server/src/http-gateway.ts.
+    Orchestrates 5-platform releases (macos, windows, linux, ios, android; HarmonyOS/OpenHarmony explicitly excluded).
+    Enforces fail-closed zero-secret constraints: never pass plaintext secrets, tokens, passwords, private keys, or .p8 contents.
+servers:
+  - url: https://release-gateway.example.com
+    description: HTTPS reverse proxy in front of release-orch-mcp http-gateway (default local bind 127.0.0.1:8787)
+security:
+  - bearerAuth: []
+paths:
+  /api/projects:
+    get:
+      operationId: listProjects
+      summary: List configured release projects
+      description: Returns all saved ReleaseProjectConfig objects (safe metadata only, never plaintext secrets).
+      responses:
+        "200":
+          description: List of release project configurations
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ReleaseProjectConfig"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "503":
+          $ref: "#/components/responses/GatewayNotConfiguredError"
+    put:
+      operationId: upsertProject
+      summary: Create or update a release project configuration
+      description: >
+        Persists a ReleaseProjectConfig. Fails closed on any HarmonyOS/OpenHarmony platform or any plaintext secret field/value.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReleaseProjectConfig"
+      responses:
+        "200":
+          description: Saved release project configuration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseProjectConfig"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+  /api/credentials:
+    get:
+      operationId: getCredentialReadiness
+      summary: Check non-secret credential and toolchain readiness
+      description: >
+        Probes gh CLI, Vault token presence, Apple notary keychain profile, fastforge, and fastlane readiness.
+        Returns readiness booleans and non-secret details only.
+      responses:
+        "200":
+          description: Credential readiness summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CredentialReadiness"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+  /api/preflight:
+    post:
+      operationId: runPreflight
+      summary: Run preflight validation before tagging or building
+      description: >
+        Validates project configuration, tag format, enabled platforms (macos/windows/linux/ios/android only),
+        working tree cleanliness, and credential readiness before release_run.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreflightInput"
+      responses:
+        "200":
+          description: Preflight report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PreflightReport"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+  /api/runs:
+    get:
+      operationId: listRuns
+      summary: List redacted release run summaries
+      parameters:
+        - name: projectId
+          in: query
+          required: false
+          description: Optional project ID filter
+          schema:
+            type: string
+            pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$"
+      responses:
+        "200":
+          description: Array of redacted run summaries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/RunSummary"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+    post:
+      operationId: startReleaseRun
+      summary: Start an asynchronous 7-stage release run (Job-Handle)
+      description: >
+        Triggers an asynchronous release run and immediately returns a Job-Handle ({ runId, status, currentStage, dryRun, backend }).
+        Always run with dryRun=true first; require explicit human confirmation before setting dryRun=false.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartRunInput"
+      responses:
+        "202":
+          description: Accepted release run Job-Handle
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunJobHandle"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+  /api/runs/{runId}:
+    get:
+      operationId: getReleaseRun
+      summary: Poll full redacted status of a release run by runId
+      parameters:
+        - $ref: "#/components/parameters/RunIdParam"
+      responses:
+        "200":
+          description: Full redacted release run record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseRun"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+  /api/runs/{runId}/resume:
+    post:
+      operationId: resumeReleaseRun
+      summary: Resume a failed or interrupted release run from a stage or platform
+      parameters:
+        - $ref: "#/components/parameters/RunIdParam"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResumeRunInput"
+      responses:
+        "200":
+          description: Updated release run record after resume
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseRun"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+  /api/runs/{runId}/cancel:
+    post:
+      operationId: cancelReleaseRun
+      summary: Cancel a queued or running release run
+      parameters:
+        - $ref: "#/components/parameters/RunIdParam"
+      responses:
+        "200":
+          description: Canceled release run record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseRun"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+  /api/verify:
+    post:
+      operationId: verifyRelease
+      summary: Verify published artifacts, store channels, and GitOps rollout consistency
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyReleaseInput"
+      responses:
+        "200":
+          description: Release verification report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyReleaseReport"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+  /api/runs/{runId}/announce:
+    get:
+      operationId: generateAnnouncement
+      summary: Generate bilingual (zh/en) release announcement draft for a run
+      parameters:
+        - $ref: "#/components/parameters/RunIdParam"
+      responses:
+        "200":
+          description: Bilingual release announcement draft
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnnouncementDraft"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+  /api/runs/{runId}/review-pack:
+    get:
+      operationId: generateReviewPack
+      summary: Generate redacted 3-store review & handoff pack (Apple 2.1(b), Google Play, MS Store)
+      parameters:
+        - $ref: "#/components/parameters/RunIdParam"
+      responses:
+        "200":
+          description: Redacted 3-store review submission pack
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+  /api/device-guard:
+    post:
+      operationId: checkDeviceInstallGuard
+      summary: Check remote host active processes and VPN tunnel status before client installation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [projectId, platform]
+              properties:
+                projectId:
+                  type: string
+                platform:
+                  type: string
+                sshTargetOverride:
+                  type: string
+                dryRun:
+                  type: boolean
+      responses:
+        "200":
+          description: Device pre-install guard evaluation
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+  /api/acp/status:
+    get:
+      operationId: getAcpStatus
+      summary: Inspect available ACP headless code-agent binaries and curated model map
+      responses:
+        "200":
+          description: ACP engine readiness and model map
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: Token
+      description: Gateway Bearer token configured via RELEASE_ORCH_GATEWAY_TOKEN (fail-closed if unset).
+  parameters:
+    RunIdParam:
+      name: runId
+      in: path
+      required: true
+      description: Release run identifier returned by startReleaseRun
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: "^[a-zA-Z0-9._-]+$"
+  responses:
+    BadRequestError:
+      description: Validation or fail-closed policy error (e.g. plaintext secret rejected or unsupported platform)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    UnauthorizedError:
+      description: Missing or invalid Bearer token
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFoundError:
+      description: Requested project or release run was not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    GatewayNotConfiguredError:
+      description: Gateway authentication token is not configured (fail-closed)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+  schemas:
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - error
+      properties:
+        error:
+          type: string
+    PlatformId:
+      type: string
+      enum:
+        - macos
+        - windows
+        - linux
+        - ios
+        - android
+      description: Supported target platforms ONLY. HarmonyOS / OpenHarmony (harmonyos, ohos, hap) are strictly excluded.
+    StageId:
+      type: string
+      enum:
+        - preflight
+        - tag_and_freeze
+        - build_and_sign
+        - store_upload
+        - publish_artifacts
+        - sync_distribution_and_gitops
+        - verify_and_announce
+    ExecutionBackend:
+      type: string
+      enum:
+        - hybrid-local-remote
+        - github-actions
+    StageStatus:
+      type: string
+      enum:
+        - pending
+        - running
+        - passed
+        - failed
+        - skipped
+        - canceled
+    RunStatus:
+      type: string
+      enum:
+        - queued
+        - running
+        - succeeded
+        - failed
+        - canceled
+    HostClient:
+      type: string
+      enum:
+        - dsh
+        - agy
+        - codex
+        - gpt
+        - grok
+        - cli
+    PlatformBuildConfig:
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+        - formats
+        - runnerHost
+      properties:
+        enabled:
+          type: boolean
+        formats:
+          type: array
+          items:
+            type: string
+        runnerHost:
+          type: string
+          enum:
+            - local-mac
+            - remote-linux
+            - remote-windows
+            - github-runner
+        sshTarget:
+          type: string
+          description: Non-secret SSH host alias or user@host (never passwords or private keys)
+        signingProfile:
+          type: string
+        notarize:
+          type: boolean
+        storeTarget:
+          type: string
+          enum:
+            - testflight
+            - appstore
+            - google-play
+            - microsoft-store
+            - none
+        storeTrack:
+          type: string
+    StoreChannelConfig:
+      type: object
+      additionalProperties: false
+      properties:
+        iosTestflightUrl:
+          type: string
+          format: uri
+        iosAppStoreUrl:
+          type: string
+          format: uri
+        androidPlayUrl:
+          type: string
+          format: uri
+        windowsStoreUrl:
+          type: string
+          format: uri
+        macAppStoreUrl:
+          type: string
+          format: uri
+    CredentialRefs:
+      type: object
+      additionalProperties: false
+      description: >
+        Non-secret credential references ONLY. Never supply plaintext tokens, passwords, private keys, or .p8 contents.
+      properties:
+        appleTeamId:
+          type: string
+          description: Non-secret Apple Developer Team ID or env var name reference
+        ascKeyIdRef:
+          type: string
+          description: Symbolic reference name for App Store Connect Key ID (never the .p8 private key)
+        keychainProfile:
+          type: string
+          description: Local macOS Keychain profile name for notarytool
+        vaultAddr:
+          type: string
+          format: uri
+          description: HashiCorp Vault endpoint URL
+        vaultRoleRef:
+          type: string
+          description: Vault role reference name (never a Vault token)
+        githubAuthMode:
+          type: string
+          enum:
+            - gh-cli
+            - env
+    PlatformsMap:
+      type: object
+      additionalProperties: false
+      description: Per-platform build configurations restricted strictly to the 5 supported platforms.
+      properties:
+        macos:
+          $ref: "#/components/schemas/PlatformBuildConfig"
+        windows:
+          $ref: "#/components/schemas/PlatformBuildConfig"
+        linux:
+          $ref: "#/components/schemas/PlatformBuildConfig"
+        ios:
+          $ref: "#/components/schemas/PlatformBuildConfig"
+        android:
+          $ref: "#/components/schemas/PlatformBuildConfig"
+    ReleaseProjectConfig:
+      type: object
+      additionalProperties: false
+      description: Zero-secret project release specification. Plaintext secret keys or values are rejected fail-closed.
+      required:
+        - id
+        - name
+        - appRepo
+        - defaultBranch
+        - backend
+        - platforms
+      properties:
+        id:
+          type: string
+          pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$"
+        name:
+          type: string
+          minLength: 1
+        appRepo:
+          type: string
+          pattern: "^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$"
+        localRepoPath:
+          type: string
+        defaultBranch:
+          type: string
+        backend:
+          $ref: "#/components/schemas/ExecutionBackend"
+        githubWorkflow:
+          type: string
+        distributionRepo:
+          type: string
+        distributionWorkflow:
+          type: string
+        gitopsRepo:
+          type: string
+        gitopsChannelsFiles:
+          type: array
+          items:
+            type: string
+        gitopsRolloutFile:
+          type: string
+        downloadPageUrl:
+          type: string
+          format: uri
+        releaseMatrixUrl:
+          type: string
+          format: uri
+        cnReleaseMatrixUrl:
+          type: string
+          format: uri
+        credentialRefs:
+          $ref: "#/components/schemas/CredentialRefs"
+        platforms:
+          $ref: "#/components/schemas/PlatformsMap"
+        storeChannels:
+          $ref: "#/components/schemas/StoreChannelConfig"
+    PreflightInput:
+      type: object
+      additionalProperties: false
+      required:
+        - projectId
+        - tag
+        - version
+        - buildNumber
+      properties:
+        projectId:
+          type: string
+          pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$"
+        tag:
+          type: string
+          minLength: 1
+        version:
+          type: string
+          minLength: 1
+        buildNumber:
+          type: integer
+          minimum: 1
+        platforms:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlatformId"
+    PreflightCheck:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - title
+        - passed
+        - detail
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        passed:
+          type: boolean
+        detail:
+          type: string
+        remediation:
+          type: string
+    PreflightReport:
+      type: object
+      additionalProperties: false
+      required:
+        - projectId
+        - tag
+        - version
+        - buildNumber
+        - platforms
+        - ok
+        - checkedAt
+        - checks
+      properties:
+        projectId:
+          type: string
+        tag:
+          type: string
+        version:
+          type: string
+        buildNumber:
+          type: integer
+        platforms:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlatformId"
+        ok:
+          type: boolean
+        checkedAt:
+          type: string
+          format: date-time
+        checks:
+          type: array
+          items:
+            $ref: "#/components/schemas/PreflightCheck"
+    StartRunInput:
+      type: object
+      additionalProperties: false
+      required:
+        - projectId
+        - tag
+        - version
+        - buildNumber
+      properties:
+        projectId:
+          type: string
+          pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$"
+        tag:
+          type: string
+          minLength: 1
+        version:
+          type: string
+          minLength: 1
+        buildNumber:
+          type: integer
+          minimum: 1
+        platforms:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlatformId"
+        dryRun:
+          type: boolean
+          default: true
+          description: Safe dry-run simulation flag. Always validate dryRun=true before requesting explicit human approval for dryRun=false.
+        requestedByHost:
+          $ref: "#/components/schemas/HostClient"
+          default: gpt
+        simulateFailStage:
+          $ref: "#/components/schemas/StageId"
+        simulateFailPlatform:
+          $ref: "#/components/schemas/PlatformId"
+    ResumeRunInput:
+      type: object
+      additionalProperties: false
+      properties:
+        stage:
+          $ref: "#/components/schemas/StageId"
+        platform:
+          $ref: "#/components/schemas/PlatformId"
+        dryRun:
+          type: boolean
+    RunJobHandle:
+      type: object
+      additionalProperties: false
+      required:
+        - runId
+        - status
+        - currentStage
+        - dryRun
+        - backend
+      properties:
+        runId:
+          type: string
+        status:
+          $ref: "#/components/schemas/RunStatus"
+        currentStage:
+          $ref: "#/components/schemas/StageId"
+        dryRun:
+          type: boolean
+        backend:
+          $ref: "#/components/schemas/ExecutionBackend"
+    RunSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - runId
+        - projectId
+        - tag
+        - version
+        - buildNumber
+        - status
+        - currentStage
+        - dryRun
+        - createdAt
+        - updatedAt
+      properties:
+        runId:
+          type: string
+        projectId:
+          type: string
+        tag:
+          type: string
+        version:
+          type: string
+        buildNumber:
+          type: integer
+        status:
+          $ref: "#/components/schemas/RunStatus"
+        currentStage:
+          $ref: "#/components/schemas/StageId"
+        dryRun:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        requestedByHost:
+          $ref: "#/components/schemas/HostClient"
+    StageRecord:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - status
+        - logs
+      properties:
+        id:
+          $ref: "#/components/schemas/StageId"
+        status:
+          $ref: "#/components/schemas/StageStatus"
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        message:
+          type: string
+        error:
+          type: string
+        logs:
+          type: array
+          items:
+            type: string
+    ArtifactFile:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - format
+        - sha256
+      properties:
+        name:
+          type: string
+        format:
+          type: string
+        path:
+          type: string
+        sha256:
+          type: string
+        sizeBytes:
+          type: integer
+    PlatformArtifact:
+      type: object
+      additionalProperties: false
+      required:
+        - platform
+        - status
+        - files
+      properties:
+        platform:
+          $ref: "#/components/schemas/PlatformId"
+        status:
+          $ref: "#/components/schemas/StageStatus"
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/ArtifactFile"
+        storeUploadStatus:
+          type: string
+          enum:
+            - uploaded
+            - processing
+            - skipped
+            - failed
+        error:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+    ReleaseRun:
+      type: object
+      additionalProperties: false
+      required:
+        - runId
+        - projectId
+        - tag
+        - version
+        - buildNumber
+        - platforms
+        - backend
+        - dryRun
+        - status
+        - currentStage
+        - createdAt
+        - updatedAt
+        - stages
+        - platformArtifacts
+      properties:
+        runId:
+          type: string
+        projectId:
+          type: string
+        tag:
+          type: string
+        version:
+          type: string
+        buildNumber:
+          type: integer
+        platforms:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlatformId"
+        backend:
+          $ref: "#/components/schemas/ExecutionBackend"
+        dryRun:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/RunStatus"
+        currentStage:
+          $ref: "#/components/schemas/StageId"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        requestedByHost:
+          $ref: "#/components/schemas/HostClient"
+        releaseUrl:
+          type: string
+        workflowRunUrl:
+          type: string
+        distributionRunUrl:
+          type: string
+        gitopsPrUrl:
+          type: string
+        stages:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/StageRecord"
+        platformArtifacts:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/PlatformArtifact"
+        lastError:
+          type: string
+    CredentialProbeItem:
+      type: object
+      additionalProperties: false
+      required:
+        - ready
+        - detail
+      properties:
+        ready:
+          type: boolean
+        detail:
+          type: string
+    CredentialReadiness:
+      type: object
+      additionalProperties: false
+      required:
+        - checkedAt
+        - githubCli
+        - vaultToken
+        - appleNotaryKeychain
+        - fastforge
+        - fastlane
+      properties:
+        checkedAt:
+          type: string
+          format: date-time
+        githubCli:
+          $ref: "#/components/schemas/CredentialProbeItem"
+        vaultToken:
+          $ref: "#/components/schemas/CredentialProbeItem"
+        appleNotaryKeychain:
+          $ref: "#/components/schemas/CredentialProbeItem"
+        fastforge:
+          $ref: "#/components/schemas/CredentialProbeItem"
+        fastlane:
+          $ref: "#/components/schemas/CredentialProbeItem"
+    VerifyReleaseInput:
+      type: object
+      additionalProperties: false
+      required:
+        - projectId
+        - tag
+      properties:
+        projectId:
+          type: string
+          pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$"
+        tag:
+          type: string
+          minLength: 1
+        dryRun:
+          type: boolean
+    VerifyReleaseReport:
+      type: object
+      additionalProperties: false
+      required:
+        - projectId
+        - tag
+        - ok
+        - checkedAt
+        - checks
+      properties:
+        projectId:
+          type: string
+        tag:
+          type: string
+        ok:
+          type: boolean
+        checkedAt:
+          type: string
+          format: date-time
+        checks:
+          type: array
+          items:
+            $ref: "#/components/schemas/PreflightCheck"
+    AnnouncementDraft:
+      type: object
+      additionalProperties: false
+      required:
+        - runId
+        - projectId
+        - tag
+        - zh
+        - en
+      properties:
+        runId:
+          type: string
+        projectId:
+          type: string
+        tag:
+          type: string
+        releaseUrl:
+          type: string
+        downloadPageUrl:
+          type: string
+        zh:
+          type: string
+        en:
+          type: string

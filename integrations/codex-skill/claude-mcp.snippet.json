@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "release_orchestrator": {
+      "command": "node",
+      "args": [
+        "<repo>/packages/mcp-server/src/stdio.ts"
+      ]
+    }
+  }
+}

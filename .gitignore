@@ -1,7 +1,9 @@
 node_modules/
-lib/
 dist/
-coverage/
+lib/
 *.tsbuildinfo
 .DS_Store
-release-reports/
+.env
+.env.*
+*.log
+.tmp/

@@ -1,0 +1,86 @@
+{
+  "id": "xconnect-app",
+  "name": "XConnect App",
+  "appRepo": "ai-workspace-xstream/xconnect-app",
+  "defaultBranch": "main",
+  "backend": "github-actions",
+  "githubWorkflow": "build-and-release.yml",
+  "distributionRepo": "ai-workspace-services/distribution",
+  "distributionWorkflow": "xconnect-catalog-refresh.yml",
+  "gitopsRepo": "ai-workspace-infra/gitops",
+  "gitopsChannelsFiles": [
+    "services/prod-k3s-v6/web-saas-prod/download-channels-configmap.yaml"
+  ],
+  "gitopsRolloutFile": "services/prod-k3s-v6/web-saas-prod/helmrelease.yaml",
+  "downloadPageUrl": "https://xconnect.svc.plus/download?product=xconnect",
+  "releaseMatrixUrl": "https://dl.svc.plus/releases/xconnect/release-matrix.json",
+  "cnReleaseMatrixUrl": "https://cn-dl.svc.plus/releases/xconnect/release-matrix.json",
+  "credentialRefs": {
+    "appleTeamId": "APPLE_TEAM_ID",
+    "ascKeyIdRef": "ASC_KEY_ID",
+    "keychainProfile": "AC_PASSWORD",
+    "vaultAddr": "https://vault.svc.plus",
+    "vaultRoleRef": "release-orchestrator",
+    "githubAuthMode": "gh-cli"
+  },
+  "platforms": {
+    "macos": {
+      "enabled": true,
+      "formats": [
+        "dmg",
+        "pkg",
+        "zip"
+      ],
+      "runnerHost": "local-mac",
+      "signingProfile": "Developer ID Application",
+      "notarize": true,
+      "storeTarget": "appstore",
+      "storeTrack": "production"
+    },
+    "windows": {
+      "enabled": true,
+      "formats": [
+        "msix",
+        "exe"
+      ],
+      "runnerHost": "remote-windows",
+      "storeTarget": "microsoft-store",
+      "storeTrack": "production"
+    },
+    "linux": {
+      "enabled": true,
+      "formats": [
+        "appimage",
+        "deb",
+        "tar.gz"
+      ],
+      "runnerHost": "remote-linux",
+      "storeTarget": "none"
+    },
+    "ios": {
+      "enabled": true,
+      "formats": [
+        "ipa"
+      ],
+      "runnerHost": "local-mac",
+      "signingProfile": "Apple Distribution",
+      "storeTarget": "testflight",
+      "storeTrack": "external"
+    },
+    "android": {
+      "enabled": true,
+      "formats": [
+        "aab",
+        "apk"
+      ],
+      "runnerHost": "local-mac",
+      "storeTarget": "google-play",
+      "storeTrack": "production"
+    }
+  },
+  "storeChannels": {
+    "iosTestflightUrl": "https://testflight.apple.com/join/5gPuRsBr",
+    "windowsStoreUrl": "https://apps.microsoft.com/detail/9mx4zclgfk5h",
+    "androidPlayUrl": "https://play.google.com/store/apps/details?id=plus.svc.xconnect"
+  }
+}

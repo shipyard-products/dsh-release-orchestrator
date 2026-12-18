@@ -1,0 +1,6 @@
+# Add this block to ~/.codex/config.toml (replace <repo> with your local clone path)
+
+[mcp_servers.release_orchestrator]
+command = "node"
+args = ["<repo>/packages/mcp-server/src/stdio.ts"]
+startup_timeout_sec = 30

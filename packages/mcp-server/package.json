@@ -1,0 +1,24 @@
+{
+  "name": "@ai-workspace-lab/release-orchestrator-mcp",
+  "version": "0.1.0",
+  "description": "MCP stdio server and Fail-Closed HTTP/REST gateway for 5-platform release orchestration.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "release-orch-mcp": "./src/stdio.ts"
+  },
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "@ai-workspace-lab/release-orchestrator-core": "workspace:*"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "release-orchestrator",
+  "displayName": "Release Orchestrator",
+  "version": "0.1.0",
+  "description": "5-platform (macOS, Windows, Linux, iOS, Android) release orchestrator for Antigravity (AGY) with preflight gating, async Job-Handle execution, resume-on-failure, and fail-closed zero-secret guardrails.",
+  "license": "MIT",
+  "keywords": [
+    "release",
+    "mcp",
+    "macos",
+    "windows",
+    "linux",
+    "ios",
+    "android",
+    "testflight",
+    "gitops"
+  ],
+  "mcpServers": {
+    "release-orch-mcp": {
+      "command": "node",
+      "type": "stdio",
+      "args": [
+        "<repo>/packages/mcp-server/src/stdio.ts"
+      ]
+    }
+  },
+  "skills": [
+    "./skills/release-orchestrator/SKILL.md"
+  ],
+  "rules": [
+    "./rules/release-guardrails.md"
+  ],
+  "suggestedPrompts": [
+    "Check credential readiness and run preflight for xconnect v1.4.2 across all 5 platforms",
+    "Start a dry-run release for xconnect and inspect status via Job-Handle",
+    "Resume the failed iOS store_upload stage for an existing release runId"
+  ]
+}
