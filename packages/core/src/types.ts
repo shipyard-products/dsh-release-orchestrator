@@ -276,6 +276,7 @@ export interface RunSummary {
 export interface CredentialReadiness {
   checkedAt: string;
   githubCli: { ready: boolean; detail: string };
+  npmCli?: { ready: boolean; detail: string };
   vaultToken: { ready: boolean; detail: string };
   appleNotaryKeychain: { ready: boolean; detail: string };
   fastforge: { ready: boolean; detail: string };

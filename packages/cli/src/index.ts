@@ -615,6 +615,9 @@ export async function runCli(
         const lines = [
           `Credential Readiness (${creds.checkedAt}):`,
           `  githubCli:           ${creds.githubCli.ready ? 'READY' : 'NOT READY'} (${creds.githubCli.detail})`,
+          ...(creds.npmCli
+            ? [`  npmCli:              ${creds.npmCli.ready ? 'READY' : 'NOT READY'} (${creds.npmCli.detail})`]
+            : []),
           `  vaultToken:          ${creds.vaultToken.ready ? 'READY' : 'NOT READY'} (${creds.vaultToken.detail})`,
           `  appleNotaryKeychain: ${creds.appleNotaryKeychain.ready ? 'READY' : 'NOT READY'} (${creds.appleNotaryKeychain.detail})`,
           `  fastforge:           ${creds.fastforge.ready ? 'READY' : 'NOT READY'} (${creds.fastforge.detail})`,

@@ -1095,6 +1095,7 @@ function renderCredentials(creds) {
   if (!creds) return;
   const rows = [
     ['GitHub CLI (gh)', creds.githubCli],
+    ...(creds.npmCli ? [['NPM Registry (npm)', creds.npmCli]] : []),
     ['HashiCorp Vault', creds.vaultToken],
     ['Apple Notary Keychain', creds.appleNotaryKeychain],
     ['Fastforge CLI', creds.fastforge],

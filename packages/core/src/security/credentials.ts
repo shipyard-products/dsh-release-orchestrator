@@ -47,10 +47,12 @@ export async function probeCredentialReadiness(
   const cmdRunner = runner ?? new NodeCommandRunner(15_000);
   const checkedAt = new Date().toISOString();
 
-  const [ghRes, notaryRes, identityRes, fastforgeRes, fastlaneRes] =
+  const [ghRes, npmRes, notaryRes, identityRes, fastforgeRes, fastlaneRes] =
     await Promise.all([
       // 1. GitHub CLI authentication status
       runWithRetry(cmdRunner, 'gh', ['auth', 'status']),
+      // 2. NPM registry authentication status (never reads ~/.npmrc token)
+      safeRun(cmdRunner, 'npm', ['whoami']),
       // 3a. Apple notarytool
       safeRun(cmdRunner, 'xcrun', ['notarytool', '--version']),
       // 3b. Apple signing identity
@@ -149,9 +151,23 @@ export async function probeCredentialReadiness(
             'fastlane CLI unavailable',
         };
 
+  const npmCli =
+    npmRes.exitCode === 0
+      ? {
+          ready: true,
+          detail: `npm user: ${firstLine(npmRes.stdout) || 'authenticated'}`,
+        }
+      : {
+          ready: false,
+          detail:
+            firstLine(npmRes.stderr || npmRes.stdout) ||
+            'NPM not logged in (run npm login or configure Bypass 2FA Granular Token)',
+        };
+
   return {
     checkedAt,
     githubCli,
+    npmCli,
     vaultToken,
     appleNotaryKeychain,
     fastforge,

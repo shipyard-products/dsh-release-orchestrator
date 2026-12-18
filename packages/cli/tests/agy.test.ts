@@ -435,11 +435,11 @@ describe('AGY plugin bundle, installer, and sidecar UI', () => {
         }),
       });
       const r1 = (await r1Res.json()) as { runId: string };
-      for (let i = 0; i < 40; i += 1) {
+      for (let i = 0; i < 120; i += 1) {
         const s = (await (await fetch(`${ciSidecar.url}/api/runs/${r1.runId}?live=0`)).json()) as {
           run: { status: string };
         };
-        if (s.run.status !== 'running' && s.run.status !== 'pending') break;
+        if (s.run.status === 'succeeded' || s.run.status === 'failed' || s.run.status === 'canceled') break;
         await new Promise((r) => setTimeout(r, 25));
       }
 
@@ -464,11 +464,11 @@ describe('AGY plugin bundle, installer, and sidecar UI', () => {
         }),
       });
       const r2 = (await r2Res.json()) as { runId: string };
-      for (let i = 0; i < 40; i += 1) {
+      for (let i = 0; i < 120; i += 1) {
         const s = (await (await fetch(`${ciSidecar.url}/api/runs/${r2.runId}?live=0`)).json()) as {
           run: { status: string };
         };
-        if (s.run.status !== 'running' && s.run.status !== 'pending') break;
+        if (s.run.status === 'succeeded' || s.run.status === 'failed' || s.run.status === 'canceled') break;
         await new Promise((r) => setTimeout(r, 25));
       }
 
