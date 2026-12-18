@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -8,9 +8,12 @@ import {
   SharedStateStore,
 } from '@ai-workspace-lab/release-orchestrator-core';
 import {
+  discoverPublishTargets,
   installAgyPlugin,
+  publishNpmBatch,
   runCli,
   startAgySidecar,
+  topoSortPackages,
   type AgySidecarHandle,
   type LiveCiSnapshot,
 } from '../src/index.ts';
@@ -481,5 +484,73 @@ describe('AGY plugin bundle, installer, and sidecar UI', () => {
     } finally {
       await ciSidecar.close();
     }
+  });
+
+  it('discovers, topologically sorts, filters scope, and temporarily resolves workspace:* during publishNpmBatch', () => {
+    const mockMono = join(tempRoot, 'mock-mono');
+    const coreDir = join(mockMono, 'packages', 'core');
+    const cliDir = join(mockMono, 'packages', 'cli');
+    const otherScopeDir = join(tempRoot, 'other-scope-plugin');
+    mkdirSync(coreDir, { recursive: true });
+    mkdirSync(cliDir, { recursive: true });
+    mkdirSync(otherScopeDir, { recursive: true });
+
+    writeFileSync(join(mockMono, 'package.json'), JSON.stringify({ name: 'mock-mono', version: '0.1.0', private: true }));
+    writeFileSync(join(coreDir, 'package.json'), JSON.stringify({ name: '@ai-workspace-lab/mock-core', version: '0.1.0' }));
+    writeFileSync(
+      join(cliDir, 'package.json'),
+      JSON.stringify({
+        name: '@ai-workspace-lab/mock-cli',
+        version: '0.1.0',
+        dependencies: { '@ai-workspace-lab/mock-core': 'workspace:*' },
+      }),
+    );
+    writeFileSync(join(otherScopeDir, 'package.json'), JSON.stringify({ name: '@other/plugin', version: '0.1.0' }));
+
+    const discovered = discoverPublishTargets([mockMono, otherScopeDir]);
+    assert.equal(discovered.length, 3);
+    const ordered = topoSortPackages(discovered);
+    assert.equal(ordered[0].manifest.name, '@ai-workspace-lab/mock-core');
+
+    const observedPublishDeps: Array<{ name: string; dep?: string }> = [];
+    const batch = publishNpmBatch({
+      dirs: [mockMono, otherScopeDir],
+      scope: '@ai-workspace-lab/',
+      dryRun: false,
+      execFn: (cmd, args, cwd) => {
+        if (cmd === 'npm' && args[0] === 'whoami') return 'ai-workspace-lab';
+        if (cmd === 'npm' && args[0] === 'view' && args[1].lastIndexOf('@') > 0) {
+          throw new Error('404 Not Found');
+        }
+        if (cmd === 'npm' && args[0] === 'view') {
+          return '0.1.0';
+        }
+        if (cmd === 'npm' && args[0] === 'publish') {
+          const pkg = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')) as {
+            name: string;
+            dependencies?: Record<string, string>;
+          };
+          observedPublishDeps.push({
+            name: pkg.name,
+            dep: pkg.dependencies?.['@ai-workspace-lab/mock-core'],
+          });
+          return '';
+        }
+        return '';
+      },
+    });
+
+    assert.equal(batch.ok, true);
+    assert.equal(batch.summary.published, 2);
+    assert.equal(batch.summary.skippedScope, 1);
+    assert.deepEqual(observedPublishDeps, [
+      { name: '@ai-workspace-lab/mock-core', dep: undefined },
+      { name: '@ai-workspace-lab/mock-cli', dep: '^0.1.0' },
+    ]);
+    // Verify original workspace:* was restored cleanly on disk
+    const restoredCli = JSON.parse(readFileSync(join(cliDir, 'package.json'), 'utf8')) as {
+      dependencies: Record<string, string>;
+    };
+    assert.equal(restoredCli.dependencies['@ai-workspace-lab/mock-core'], 'workspace:*');
   });
 });

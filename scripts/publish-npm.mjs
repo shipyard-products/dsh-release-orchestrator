@@ -1,21 +1,23 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const PUBLISH_ORDER = ['core', 'cli', 'mcp-server', 'dsh-plugin'];
+import { publishNpmBatch } from '../packages/cli/src/publish-npm.ts';
 
 const args = process.argv.slice(2);
 let dryRun = false;
-let otp = '';
+let otp;
 let tag = 'latest';
+let scope = '@ai-workspace-lab/';
+let build = true;
+let json = false;
+const dirs = [];
 
 for (let i = 0; i < args.length; i += 1) {
   const arg = args[i];
   if (arg === '--dry-run') {
     dryRun = true;
+  } else if (arg === '--no-build') {
+    build = false;
+  } else if (arg === '--json') {
+    json = true;
   } else if (arg === '--otp' && args[i + 1]) {
     otp = args[++i];
   } else if (arg.startsWith('--otp=')) {
@@ -24,50 +26,33 @@ for (let i = 0; i < args.length; i += 1) {
     tag = args[++i];
   } else if (arg.startsWith('--tag=')) {
     tag = arg.slice(6);
+  } else if (arg === '--scope' && args[i + 1]) {
+    scope = args[++i];
+  } else if (arg.startsWith('--scope=')) {
+    scope = arg.slice(8);
+  } else if (arg === '--dirs' && args[i + 1]) {
+    dirs.push(...args[++i].split(',').map((s) => s.trim()).filter(Boolean));
+  } else if (arg.startsWith('--dirs=')) {
+    dirs.push(...arg.slice(7).split(',').map((s) => s.trim()).filter(Boolean));
   }
 }
 
-function run(cmd, cmdArgs, cwd = REPO_ROOT) {
-  return execFileSync(cmd, cmdArgs, {
-    cwd,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim();
+const report = publishNpmBatch({ dirs, scope, dryRun, otp, tag, build });
+
+if (json) {
+  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+} else {
+  process.stdout.write(
+    `NPM Batch Publish (${dryRun ? 'dry-run' : 'live'}, user=${report.npmUser ?? 'unknown'}, scope=${report.scope})\n`,
+  );
+  for (const r of report.results) {
+    process.stdout.write(`  [${r.status}] ${r.name}@${r.version} — ${r.detail}\n`);
+  }
+  process.stdout.write(
+    `Summary: total=${report.summary.total} published=${report.summary.published} dryRun=${report.summary.dryRun} skippedAlready=${report.summary.skippedAlreadyPublished} skippedScope=${report.summary.skippedScope} failed=${report.summary.failed}\n`,
+  );
 }
 
-try {
-  const whoami = run('npm', ['whoami']);
-  process.stdout.write(`NPM authenticated as: ${whoami}\n`);
-} catch (err) {
-  process.stderr.write(
-    'Error: NPM not authenticated. Run `npm login` or configure a Bypass-2FA Granular Access Token in ~/.npmrc.\n',
-  );
+if (!report.ok) {
   process.exit(1);
 }
-
-for (const dirName of PUBLISH_ORDER) {
-  const pkgDir = join(REPO_ROOT, 'packages', dirName);
-  const pkgJson = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'));
-  const publishArgs = ['publish', '--access', 'public', '--tag', tag];
-  if (dryRun) {
-    publishArgs.push('--dry-run');
-  }
-  if (otp) {
-    publishArgs.push('--otp', otp);
-  }
-
-  process.stdout.write(`\n==> Publishing ${pkgJson.name}@${pkgJson.version} (${dryRun ? 'dry-run' : 'live'})...\n`);
-  try {
-    execFileSync('npm', publishArgs, {
-      cwd: pkgDir,
-      stdio: 'inherit',
-    });
-  } catch (err) {
-    process.stderr.write(
-      `\nFailed publishing ${pkgJson.name}. If NPM requires 2FA (E403), re-run with --otp=<code> or use a Granular Access Token with "Bypass 2FA" enabled.\n`,
-    );
-    process.exit(1);
-  }
-}
-
-process.stdout.write('\nAll 4 packages processed successfully.\n');

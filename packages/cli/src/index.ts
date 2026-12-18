@@ -16,6 +16,7 @@ import type {
 } from '@ai-workspace-lab/release-orchestrator-core';
 import { startAgySidecar } from './agy-sidecar.ts';
 import { installAgyPlugin } from './install-agy.ts';
+import { publishNpmBatch } from './publish-npm.ts';
 
 export { computeRunProgress, STAGE_CATALOG, startAgySidecar } from './agy-sidecar.ts';
 export type {
@@ -31,6 +32,18 @@ export type {
 } from './agy-sidecar.ts';
 export { installAgyPlugin } from './install-agy.ts';
 export type { InstallAgyOptions, InstallAgyResult } from './install-agy.ts';
+export {
+  discoverPublishTargets,
+  publishNpmBatch,
+  topoSortPackages,
+} from './publish-npm.ts';
+export type {
+  DiscoveredNpmPackage,
+  PublishItemStatus,
+  PublishNpmBatchOptions,
+  PublishNpmBatchResult,
+  PublishPackageResult,
+} from './publish-npm.ts';
 
 export interface CliIo {
   stdout: (text: string) => void;
@@ -89,11 +102,12 @@ Commands:
   ledger                           List immutable release ledger entries
   ui                               Start Antigravity (AGY) auxiliary pane Web UI sidecar
   install-agy                      Install native AGY plugin into ~/.gemini/config/plugins/
+  publish-npm                      Topologically build & publish @ai-workspace-lab NPM packages
   install-host <agy|codex|grok|dsh> Print host integration setup (or write with --target-dir)
 
 Options:
   --project <id>                   Project ID (default: xconnect-app where applicable)
-  --tag <tag>                      Release git tag (e.g. v1.2.3)
+  --tag <tag>                      Release git tag or npm dist-tag (e.g. v1.2.3 / latest)
   --version <semver>               Semantic version (e.g. 1.2.3)
   --build <number>                 Positive integer build number
   --platforms <csv>                Comma-separated platforms (${SUPPORTED_PLATFORMS.join(',')})
@@ -105,6 +119,10 @@ Options:
   --dry-run                        Run without external mutations
   --force                          Overwrite existing plugin target when running install-agy
   --use-npx                        Use npx instead of local node path in install-agy
+  --dirs <csv>                     Comma-separated repo paths for publish-npm batch mode
+  --scope <prefix>                 Package scope filter for publish-npm (default: @ai-workspace-lab/)
+  --otp <code>                     NPM 2FA one-time password for publish-npm
+  --no-build                       Skip npm/pnpm build step in publish-npm
   --port <number>                  Listen port override for ui sidecar server
   --wait                           Poll until run reaches terminal state
   --json                           Output redacted JSON
@@ -129,6 +147,10 @@ export interface ParsedCliArgs {
   dryRun: boolean;
   force: boolean;
   useNpx: boolean;
+  dirs?: string[];
+  scope?: string;
+  otp?: string;
+  noBuild: boolean;
   port?: number;
   wait: boolean;
   json: boolean;
@@ -196,6 +218,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     dryRun: false,
     force: false,
     useNpx: false,
+    noBuild: false,
     wait: false,
     json: false,
     help: false,
@@ -229,6 +252,10 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     }
     if (arg === '--use-npx') {
       parsed.useNpx = true;
+      continue;
+    }
+    if (arg === '--no-build') {
+      parsed.noBuild = true;
       continue;
     }
     if (arg === '--wait') {
@@ -317,6 +344,27 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
         case '--target-dir': {
           const [val, nextIdx] = takeValue(flagName, inlineVal, i);
           parsed.targetDir = val;
+          i = nextIdx;
+          break;
+        }
+        case '--dirs': {
+          const [val, nextIdx] = takeValue(flagName, inlineVal, i);
+          parsed.dirs = val
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          i = nextIdx;
+          break;
+        }
+        case '--scope': {
+          const [val, nextIdx] = takeValue(flagName, inlineVal, i);
+          parsed.scope = val;
+          i = nextIdx;
+          break;
+        }
+        case '--otp': {
+          const [val, nextIdx] = takeValue(flagName, inlineVal, i);
+          parsed.otp = val;
           i = nextIdx;
           break;
         }
@@ -920,6 +968,24 @@ export async function runCli(
         ].join('\n');
         emitOutput(io, parsed.json, result, humanLines);
         return 0;
+      }
+
+      case 'publish-npm': {
+        const report = publishNpmBatch({
+          dirs: parsed.dirs,
+          scope: parsed.scope,
+          dryRun: parsed.dryRun,
+          otp: parsed.otp,
+          tag: parsed.tag ?? 'latest',
+          build: !parsed.noBuild,
+        });
+        const humanLines = [
+          `NPM Batch Publish (${report.dryRun ? 'dry-run' : 'live'}, user=${report.npmUser ?? 'unknown'}, scope=${report.scope})`,
+          ...report.results.map((r) => `  [${r.status}] ${r.name}@${r.version} — ${r.detail}`),
+          `Summary: total=${report.summary.total} published=${report.summary.published} dryRun=${report.summary.dryRun} skippedAlready=${report.summary.skippedAlreadyPublished} skippedScope=${report.summary.skippedScope} failed=${report.summary.failed}`,
+        ].join('\n');
+        emitOutput(io, parsed.json, report, humanLines);
+        return report.ok ? 0 : 1;
       }
 
       case 'install-host': {
