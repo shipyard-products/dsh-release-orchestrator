@@ -45,7 +45,20 @@
       ],
       "runnerHost": "remote-windows",
       "storeTarget": "microsoft-store",
-      "storeTrack": "production"
+      "storeTrack": "production",
+      "packageIdentity": "XWorkTechnologiesLLC.XConnectVPN",
+      "storeDisplayName": "XConnect",
+      "preInstallGuard": {
+        "enabled": true,
+        "processNames": [
+          "xconnect-core",
+          "xconnect"
+        ],
+        "vpnInterfaceNames": [
+          "XConnect"
+        ],
+        "allowDynamicSshOverride": true
+      }
     },
     "linux": {
       "enabled": true,
@@ -75,12 +88,25 @@
       ],
       "runnerHost": "local-mac",
       "storeTarget": "google-play",
-      "storeTrack": "production"
+      "storeTrack": "production",
+      "expectedForegroundServiceType": "systemExempted",
+      "handoffDir": "~/Desktop"
     }
   },
   "storeChannels": {
     "iosTestflightUrl": "https://testflight.apple.com/join/5gPuRsBr",
     "windowsStoreUrl": "https://apps.microsoft.com/detail/9mx4zclgfk5h",
     "androidPlayUrl": "https://play.google.com/store/apps/details?id=plus.svc.xconnect"
+  },
+  "reviewReadiness": {
+    "reviewAccountHint": "review@svc.plus",
+    "expectedRegionNode": "us-xconnect-01.svc.plus",
+    "backendServices": [
+      "accounts",
+      "portal"
+    ],
+    "gitopsManifestPath": "services/prod-k3s-v6/web-saas-prod/helmrelease.yaml",
+    "appleReviewGuideline": "2.1(b)",
+    "storePurchaseUrl": "https://xconnect.svc.plus/panel/subscription"
   }
 }

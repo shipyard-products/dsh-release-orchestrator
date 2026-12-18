@@ -729,3 +729,120 @@ test('orchestrator: attaches to active workflow run on resume without duplicate 
     rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('orchestrator: validates uploadKeyValidAfter, device install guard, review pack, ledger immutability, and ACP model map', async () => {
+  const tmpHome = createTempHome();
+  try {
+    const store = new SharedStateStore({ homeDir: tmpHome });
+    const base = createDefaultXConnectProject();
+    const futureIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+    const mockRunner: CommandRunner = {
+      async run(cmd, args) {
+        if (cmd === 'gh' && args[0] === 'auth') {
+          return { exitCode: 0, stdout: 'Logged in', stderr: '' };
+        }
+        if (cmd === 'ssh') {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({ processes: ['xconnect-core'], interfaces: ['XConnect'] }),
+            stderr: '',
+          };
+        }
+        if (cmd === 'which') {
+          return { exitCode: 0, stdout: '/usr/local/bin/codex', stderr: '' };
+        }
+        return { exitCode: 127, stdout: '', stderr: 'not installed' };
+      },
+    };
+
+    const orch = new ReleaseOrchestrator({ store, runner: mockRunner });
+    const blockedProject: ReleaseProjectConfig = {
+      ...base,
+      id: 'xconnect-key-pending',
+      platforms: {
+        ...base.platforms,
+        android: {
+          ...base.platforms.android,
+          uploadKeyValidAfter: futureIso,
+          uploadKeySha256: 'abcdef1234567890',
+        },
+      },
+    };
+    await orch.saveProject(blockedProject);
+
+    const pre = await orch.preflight({
+      projectId: blockedProject.id,
+      tag: 'v1.1.5-27',
+      version: '1.1.5',
+      buildNumber: 27,
+      platforms: ['android', 'windows'],
+    });
+    assert.equal(pre.ok, false);
+    assert.equal(pre.checks.find((c) => c.id === 'android-upload-key-window')?.passed, false);
+    assert.equal(pre.checks.find((c) => c.id === 'windows-msix-identity')?.passed, true);
+
+    const guardBlocked = await orch.checkDeviceInstallGuard({
+      projectId: blockedProject.id,
+      platform: 'windows',
+      sshTargetOverride: 'Administrator@192.168.0.106',
+    });
+    assert.equal(guardBlocked.safeToInstall, false);
+    assert.equal(guardBlocked.requiresHumanApproval, true);
+    assert.deepEqual(guardBlocked.activeProcesses, ['xconnect-core']);
+    assert.deepEqual(guardBlocked.activeVpnInterfaces, ['XConnect']);
+
+    const cuaProject: ReleaseProjectConfig = {
+      ...base,
+      id: 'xconnect-cua',
+      platforms: {
+        ...base.platforms,
+        android: {
+          ...base.platforms.android,
+          submissionMode: 'cua-assisted',
+        },
+      },
+    };
+    await orch.saveProject(cuaProject);
+    const run = await orch.startRun({
+      projectId: cuaProject.id,
+      tag: 'v1.1.5-27',
+      version: '1.1.5',
+      buildNumber: 27,
+      platforms: ['android'],
+      dryRun: true,
+    });
+    const done = await orch.waitForRun(run.runId);
+    assert.equal(done.status, 'succeeded');
+
+    const pack = await orch.generateReviewPack(done.runId);
+    assert.equal(pack.humanApprovalRequired, true);
+    assert.equal(pack.googlePlay.releaseName, '27 (1.1.5)');
+    assert.equal(pack.googlePlay.releaseNameLengthOk, true);
+    assert.equal(pack.microsoftStore.packageIdentity, 'XWorkTechnologiesLLC.XConnectVPN');
+    assert.equal(pack.microsoftStore.msiVersion, '1.1.27.0');
+    assert.ok(pack.apple.guideline21bDraftEn.includes('us-xconnect-01.svc.plus'));
+
+    await store.recordLedgerEntry({
+      projectId: cuaProject.id,
+      tag: 'v1.1.5-27',
+      version: '1.1.5',
+      buildNumber: 27,
+      status: 'published',
+      publishedAt: new Date().toISOString(),
+      runId: done.runId,
+      digests: { android: ['sha-a'] },
+    });
+    await assert.rejects(
+      () => store.assertLedgerNotPublished(cuaProject.id, 'v1.1.5-27', 27),
+      /Immutable ledger guard/i,
+    );
+
+    const acp = await orch.getAcpStatus();
+    assert.equal(acp.modelMap['codex-acp'].model, 'gpt-6.1-terra');
+    assert.equal(acp.modelMap['grok-build-acp'].model, 'grok-4.7');
+    assert.equal(acp.modelMap['antigravity-acp'].model, 'gemini-4-hydrogen');
+  } finally {
+    rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
