@@ -1,0 +1,5 @@
+# Optional standalone 7-stage multi-platform release orchestrator plugin for DeepSeek Harness (dsh).
+# Not bundled by default; installable and removable via dshmarket or dsh CLI.
+- insert:
+    - id: release-orchestrator
+      name: '@ai-workspace-lab/dsh-release-orchestrator'
