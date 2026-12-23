@@ -94,3 +94,12 @@ All hosts share the same persistent state store (`~/.config/release-orchestrator
 - **Remote Device Pre-Install Guard**: Before replacing a desktop client on a remote host (e.g., Windows with dynamic IP), call `release_device_guard`. If any target process or VPN adapter (`XConnect`) is active, stop and request human confirmation before interrupting the live tunnel.
 - **3-Mode Store Submission (`api` → `cua-assisted` → `manual-handoff`)**: Prefer store APIs where available; fall back to `cua-assisted` or `manual-handoff` (exporting the artifact to `handoffDir`, e.g., desktop) when 2FA or console forms intervene.
 - **App Review Submission Gate**: Always generate `release_review_pack` for Play Release Name (`<= 50` chars) / `<en-US>` notes / Apple 2.1(b) reply / review account rotation checklist, and pause for human approval before clicking Submit or sending replies.
+
+---
+
+## 4. Verified CI, Matrix & Publishing Gotchas
+
+- **Canonical GitHub orgs**: `shipyard-products/*` (apps/plugins), `shipyard-kit/*` (`portal`, `distribution`, `accounts`, `homebrew-tap`, `scoop-bucket`), `cloud-neutral-infra/*` (`gitops`, `fluxgate`, `playbooks`).
+- **macOS & WiX CI traps**: `macos-14` is retired (`macos-15`/`macos-latest` required); cancel redundant `main` push runs on tagged SHAs and recover hosted macOS pool cancellations with `gh run rerun <runId> --failed`; pin WiX `5.0.2` for `<Files>` in `main.wxs` and check `$LASTEXITCODE`.
+- **`release-matrix.json` & Portal dual registration**: Route `v*` tags to `stable`, populate all portal fields (never `platforms: []`), update **both** `shipyard-kit/portal` (`src/lib/download/channels-types.ts`) and `cloud-neutral-infra/gitops` (`download-channels-configmap.yaml`), map `xconnect-one` -> `?product=xconnect-zero`, and keep `?product=xconnect` isolated from plugin tabs for Apple review neutrality.
+- **NPM & host badges**: Allow `0.0.0-stage`/CDN propagation on fresh npm publishes; exclude archived packages (`openclaw-multi-session-plugins`); verify actual `integrations/` manifests before marking plugins as native `AGY`, `Codex`, or `GPT Actions`.

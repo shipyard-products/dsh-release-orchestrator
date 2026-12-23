@@ -29,3 +29,9 @@ description: Enforces fail-closed zero-secret handling, 5-platform scope (no Har
 6. **Job-Handle & Resume Discipline**:
    - Track runs asynchronously via `runId` (`release_run` -> `release_status`).
    - On failure, diagnose via `release_status` and resume via `release_resume` rather than re-tagging or restarting from scratch.
+
+7. **Shipyard Org, Download Isolation & Plugin Classification**:
+   - Current canonical GitHub orgs: product/plugin repos live under `shipyard-products/*`, control planes (`accounts`, `portal`, `distribution`, `homebrew-tap`, `scoop-bucket`) under `shipyard-kit/*`, and infra (`gitops`, `fluxgate`, `playbooks`) under `cloud-neutral-infra/*` (do not point new PRs or configs at legacy `ai-workspace-*` / `ai-desktop-lab` orgs).
+   - Keep `https://xworktech.com/download?product=xconnect` strictly isolated (`XConnectDownloads` only — no Agent Plugins section or third-party links) to preserve Apple App Store review neutrality.
+   - Never republish or re-list deprecated/archived packages (e.g., `openclaw-multi-session-plugins`).
+   - When documenting or filtering Agent plugins by host (`AGY`, `Codex`, `GPT Actions`), verify actual `integrations/` manifests (`plugin.json`, `.codex-plugin/plugin.json`, `mcp_config.json`, `openapi.yaml`). Never classify DSH-side CLI/protocol wrappers (e.g., `dsh-subagent-antigravity`, `dsh-subagent-acp`) or skill-only packages as native AGY/Codex host plugins.

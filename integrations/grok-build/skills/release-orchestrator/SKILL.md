@@ -26,3 +26,5 @@ Grok Build host adapter skill implementing `integrations/shared/SKILL.md` via `[
    - Never ask for, store, log, or pass plaintext secrets, `.p8` keys, Keychain passwords, GitHub PATs, or Vault tokens.
 6. **Human Approval Before Production Mutations**:
    - Obtain explicit human confirmation before `dryRun: false` tag pushes, TestFlight/App Store/Play/Microsoft Store uploads, GitHub Releases, `distribution` sync, or `gitops` PRs.
+7. **Shipyard Org, CI & Matrix Guardrails**:
+   - Use canonical orgs (`shipyard-products/*`, `shipyard-kit/*`, `cloud-neutral-infra/*`); never target retired `macos-14` runners or WiX 4 (`5.0.2` required); rerun hosted macOS pool cancellations with `gh run rerun <runId> --failed`; register new `release-matrix.json` paths in both `portal` (`channels-types.ts`) and `gitops` (`download-channels-configmap.yaml`); keep `?product=xconnect` isolated for Apple review; exclude archived `openclaw-multi-session-plugins`; and verify `integrations/` manifests before labeling native `AGY`/`Codex`/`GPT Actions` plugins.
