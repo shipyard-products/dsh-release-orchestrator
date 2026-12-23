@@ -1,7 +1,7 @@
 {
   "name": "dsh-release-orchestrator-marketplace",
   "owner": {
-    "name": "ai-workspace-lab",
+    "name": "shipyard-products",
     "url": "https://github.com/shipyard-products/dsh-release-orchestrator"
   },
   "plugins": [
