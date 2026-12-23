@@ -101,3 +101,22 @@ All hosts share the same persistent state store (`~/.config/release-orchestrator
 - **Remote Device Pre-Install Guard**: Before replacing a desktop client on a remote host (e.g., Windows with dynamic IP), call `release_device_guard`. If any target process or VPN adapter (`XConnect`) is active, stop and request human confirmation before interrupting the live tunnel.
 - **3-Mode Store Submission (`api` -> `cua-assisted` -> `manual-handoff`)**: Prefer store APIs where available; fall back to `cua-assisted` or `manual-handoff` (exporting the artifact to `handoffDir`, e.g., desktop) when 2FA or console forms intervene.
 - **App Review Submission Gate**: Always generate `release_review_pack` for Play Release Name (`<= 50` chars) / `<en-US>` notes / Apple 2.1(b) reply / review account rotation checklist, and pause for human approval before clicking Submit or sending replies.
+
+---
+
+## 4. Verified CI, Matrix & Publishing Gotchas
+
+### GitHub Actions Runners & Preflight
+- **`verify_vault_only` input scope**: Some repos (e.g., `xconnect-app`) declare `verify_vault_only` only under `workflow_call.inputs`, not `workflow_dispatch.inputs`. Check workflow triggers before dispatching `verify_vault_only=true`.
+- **macOS runner pool**: `macos-14` is retired — use `macos-15` or `macos-latest`. When pushing a release tag on the same SHA as `main`, cancel the redundant `main` push run to preserve macOS runner capacity. If a hosted macOS job cancels with `"not acquired by Runner of type hosted"`, use `gh run rerun <runId> --failed` instead of restarting passed Linux/Windows legs.
+- **Windows MSI (WiX)**: WiX `4.0.4` rejects `<Files>` in `main.wxs` (`WIX0005`). Pin WiX `5.0.2` and assert `$LASTEXITCODE` in PowerShell packaging scripts.
+
+### Portal & Distribution Sync (`xworktech.com/download`)
+- **`release-matrix.json` contract**: Route `v*` tags to the `stable` channel (not hardcoded `latest`) and populate every portal-required field (`path`, `label`, `labelZh`, `supportStatus`, `primary`, `audience`, `githubUrl`, `mirrors`, `history[].matrixPath`) — never ship an empty `platforms: []` matrix.
+- **Dual registration required**: `xworktech.com/download` is served by `ghcr.io/shipyard-kit/console` in `cloud-neutral-infra/gitops` (`services/prod-k3s-v6/web-saas-prod/`), not Cloudflare Pages. Adding a new product `matrixPath` requires updating **both** `shipyard-kit/portal` (`src/lib/download/channels-types.ts`) **and** GitOps (`download-channels-configmap.yaml`).
+- **Product alias & isolation**: `xconnect-one` maps to download slug `?product=xconnect-zero`; keep `?product=xconnect` strictly isolated (`XConnectDownloads` only) for Apple review neutrality.
+
+### Agent NPM Publishing & Host Classification
+- **Staged publish propagation**: Newly published npm packages (especially large tarballs like `@ai-workspace-lab/dsh-chat-import`) may briefly resolve as `0.0.0-stage` or `404` on `registry.npmjs.org`. Retry `npm view <pkg> version` after CDN promotion before treating it as a failure.
+- **Truthful host badges**: Verify actual `integrations/` manifests (`plugin.json`, `.codex-plugin/plugin.json`, `mcp_config.json`, `openapi.yaml`) before tagging a plugin as native `AGY`, `Codex`, or `GPT Actions`; never mark DSH CLI/ACP wrappers as native host plugins, and exclude archived packages (`openclaw-multi-session-plugins`).
+- **Portal unit tests**: Run `vitest run --config tests/unit/vitest.config.ts` (avoid bare `npx vitest`).

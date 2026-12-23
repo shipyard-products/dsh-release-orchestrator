@@ -39,3 +39,10 @@ Operational guide for **Codex** (`~/.codex/config.toml`) and **Claude Code** (`.
 5. `release_status` — Inspect run and per-platform stage progress using `runId`.
 6. `release_resume` / `release_cancel` — Recover from partial failures or cancel an active run.
 7. `release_verify` + `release_announce` — Verify published channels and produce bilingual (`zh`/`en`) announcements.
+
+## Verified Shipyard Release Gotchas
+
+- **Canonical orgs**: `shipyard-products/*` (apps & plugins), `shipyard-kit/*` (`portal`, `distribution`, `homebrew-tap`, `scoop-bucket`), `cloud-neutral-infra/*` (`gitops`).
+- **CI runners & MSI**: Use `macos-15`/`macos-latest` (`macos-14` retired), cancel redundant `main` push runs on tagged SHAs, retry hosted macOS runner cancellations via `gh run rerun <runId> --failed`, and pin WiX `5.0.2` with `$LASTEXITCODE` checks.
+- **Portal & matrix sync**: Publish `v*` tags to `stable` with populated `platforms`, register `matrixPath` in both `shipyard-kit/portal` (`channels-types.ts`) and GitOps (`download-channels-configmap.yaml`), keep `?product=xconnect` isolated from plugins for Apple review, and map `xconnect-one` -> `?product=xconnect-zero`.
+- **NPM & plugin hosts**: Retry `npm view` after `0.0.0-stage` propagation, exclude archived `openclaw-multi-session-plugins`, and verify `integrations/` manifests before labeling native `AGY` / `Codex` / `GPT Actions` support.
