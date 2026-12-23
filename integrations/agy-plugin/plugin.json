@@ -5,10 +5,10 @@
   "description": "Multi-platform release orchestrator (macOS, Windows, Linux, iOS, Android; excluding HarmonyOS) with Fastforge/Flutter builds, signing, 3-store review packs, VPN device guard, immutable ledger, and Distribution catalog sync.",
   "author": {
     "name": "ai-workspace-lab",
-    "url": "https://github.com/ai-workspace-lab/dsh-release-orchestrator"
+    "url": "https://github.com/shipyard-products/dsh-release-orchestrator"
   },
-  "homepage": "https://github.com/ai-workspace-lab/dsh-release-orchestrator",
-  "repository": "https://github.com/ai-workspace-lab/dsh-release-orchestrator",
+  "homepage": "https://github.com/shipyard-products/dsh-release-orchestrator",
+  "repository": "https://github.com/shipyard-products/dsh-release-orchestrator",
   "license": "MIT",
   "logo": "assets/logo.svg",
   "keywords": [

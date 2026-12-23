@@ -40,5 +40,14 @@
   },
   "engines": {
     "node": ">=22.18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shipyard-products/dsh-release-orchestrator.git",
+    "directory": "packages/dsh-plugin"
+  },
+  "homepage": "https://github.com/shipyard-products/dsh-release-orchestrator",
+  "bugs": {
+    "url": "https://github.com/shipyard-products/dsh-release-orchestrator/issues"
   }
 }

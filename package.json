@@ -18,5 +18,13 @@
     "publish:npm": "node scripts/publish-npm.mjs",
     "validate:agy": "agy plugin validate --strict integrations/agy-plugin",
     "check": "npm test && npm run smoke:cli"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shipyard-products/dsh-release-orchestrator.git"
+  },
+  "homepage": "https://github.com/shipyard-products/dsh-release-orchestrator",
+  "bugs": {
+    "url": "https://github.com/shipyard-products/dsh-release-orchestrator/issues"
   }
 }
