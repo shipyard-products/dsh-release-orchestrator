@@ -232,7 +232,8 @@ describe('dsh-plugin package metadata & cordis patch', () => {
       '@deepseek-ai/dsh-client-ui-settings',
     ]);
     assert.equal(pkg.dsh.compatibility.dshReleases['0.2.2-rc.5'], 'compatible');
-    assert.equal(pkg.dsh.compatibility.dsh, '>=0.2.2-0 <0.2.3-0');
+    assert.equal(pkg.dsh.compatibility.dshReleases['0.4.0-rc.1'], 'compatible');
+    assert.equal(pkg.dsh.compatibility.dsh, '>=0.2.2-0 <0.2.3-0 || >=0.3.0-rc.1 <0.5.0-0');
     assert.deepEqual(Object.keys(pkg.dependencies), [
       '@ai-workspace-lab/release-orchestrator-core',
     ]);
