@@ -8,7 +8,9 @@
 
 ## 插件展示截图
 
-NEED_SCREENSHOT：Market 上架前请在 `docs/screenshots/` 补充 1–3 张使用模拟数据的截图。
+![XWorkmate 中的发布编排插件](./docs/screenshots/overview.png)
+
+XWorkmate.app 内置运行时 · Desktop · 隔离演示环境
 
 ## 插件特性
 

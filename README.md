@@ -8,7 +8,9 @@ A DSH plugin for gated, traceable release orchestration across five supported pl
 
 ## Showcase
 
-NEED_SCREENSHOT: add 1–3 synthetic-data screenshots under `docs/screenshots/` before Market listing.
+![Release Orchestrator in XWorkmate](./docs/screenshots/overview.png)
+
+XWorkmate.app runtime · Desktop · isolated demo profile
 
 ## Features
 

@@ -12,7 +12,8 @@
     "Source-Available-MITNC"
   ],
   "homepage": "https://xworktech.com/products/xworkmate/",
-  "screenshots": [],
-  "screenshotStatus": "NEED_SCREENSHOT",
+  "screenshots": [
+    "https://raw.githubusercontent.com/shipyard-products/dsh-release-orchestrator/main/docs/screenshots/overview.png"
+  ],
   "summary": "Five-platform release orchestration with human approval gates."
 }

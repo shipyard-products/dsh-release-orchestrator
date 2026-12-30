@@ -1,13 +1,12 @@
-plugins:
-  - id: release-orchestrator
-    name: "@ai-workspace-lab/dsh-release-orchestrator"
-    enabled: true
-    config:
-      defaultBackend: hybrid-local-remote
-      excludeHarmonyOs: true
-      supportedPlatforms:
-        - macos
-        - windows
-        - linux
-        - ios
-        - android
+- insert:
+    - id: release-orchestrator
+      name: "@ai-workspace-lab/dsh-release-orchestrator"
+      config:
+        defaultBackend: hybrid-local-remote
+        excludeHarmonyOs: true
+        supportedPlatforms:
+          - macos
+          - windows
+          - linux
+          - ios
+          - android

@@ -22,6 +22,7 @@ import {
 } from '@ai-workspace-lab/release-orchestrator-core';
 
 export const name = 'release-orchestrator' as const;
+export const inject = ['webServer', 'tools'];
 export const DEFAULT_ROUTE_PREFIX = '/plugins/release-orchestrator' as const;
 
 export interface RouteRequest {
@@ -85,12 +86,34 @@ export interface CordisContext {
   server?: {
     router?: WebRouter;
   };
+  webServer?: WebServerService;
   tools?: ToolRegistry;
   agent?: {
     tools?: ToolRegistry;
   };
   logger?: CordisLogger;
   on?: (event: string, listener: () => void | Promise<void>) => void;
+}
+
+interface WebServerRequest {
+  method?: string;
+  url?: string;
+  [Symbol.asyncIterator]?: () => AsyncIterator<Uint8Array>;
+}
+
+interface WebServerResponse {
+  statusCode: number;
+  setHeader: (name: string, value: string) => void;
+  end: (body?: string) => void;
+}
+
+interface WebServerService {
+  register: (route: {
+    kind: 'prefix';
+    path: string;
+    auth: 'required';
+    handler: (req: WebServerRequest, res: WebServerResponse) => void | Promise<void>;
+  }) => () => void;
 }
 
 export interface HostPluginConfig {
@@ -268,7 +291,17 @@ function registerTool(
   tool: AgentToolDefinition<any, any>,
 ): void {
   if (typeof registry.register === 'function') {
-    registry.register(tool);
+    const definition = {
+      ...tool,
+      parameters: tool.inputSchema,
+      output: {
+        schema: {},
+        render: (_args: unknown, value: unknown) => [
+          { type: 'text', text: JSON.stringify(redactObject(value), null, 2) ?? '' },
+        ],
+      },
+    };
+    registry.register(definition);
     return;
   }
   if (typeof registry.registerTool === 'function') {
@@ -286,6 +319,114 @@ function createOrchestrator(config?: HostPluginConfig): ReleaseOrchestratorApi {
   return homeDir
     ? new ReleaseOrchestrator({ store: new SharedStateStore({ homeDir }) })
     : new ReleaseOrchestrator();
+}
+
+interface RegisteredWebRoute {
+  method: 'GET' | 'POST' | 'PUT';
+  path: string;
+  handler: WebRouteHandler;
+}
+
+function matchWebRoute(pattern: string, pathname: string): Record<string, string> | undefined {
+  const expected = pattern.split('/').filter(Boolean);
+  const actual = pathname.split('/').filter(Boolean);
+  if (expected.length !== actual.length) return undefined;
+  const params: Record<string, string> = {};
+  for (let i = 0; i < expected.length; i += 1) {
+    const part = expected[i];
+    const value = actual[i];
+    if (part.startsWith(':')) {
+      try {
+        params[part.slice(1)] = decodeURIComponent(value);
+      } catch {
+        return undefined;
+      }
+    } else if (part !== value) {
+      return undefined;
+    }
+  }
+  return params;
+}
+
+async function readJsonBody(req: WebServerRequest): Promise<unknown> {
+  if (typeof req[Symbol.asyncIterator] !== 'function') return undefined;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Uint8Array>) {
+    size += chunk.byteLength;
+    if (size > 1_048_576) throw new BadRequestError('Request body exceeds 1 MiB.');
+    chunks.push(chunk);
+  }
+  if (size === 0) return undefined;
+  const text = new TextDecoder().decode(Buffer.concat(chunks));
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new BadRequestError('Request body must be valid JSON.');
+  }
+}
+
+function registerWebServerRoutes(
+  webServer: WebServerService,
+  basePath: string,
+  orchestrator: ReleaseOrchestratorApi,
+): string[] {
+  const routes: RegisteredWebRoute[] = [];
+  const routeCollector: WebRouter = {
+    get: (path, handler) => { routes.push({ method: 'GET', path, handler }); },
+    post: (path, handler) => { routes.push({ method: 'POST', path, handler }); },
+    put: (path, handler) => { routes.push({ method: 'PUT', path, handler }); },
+  };
+  const registered = registerHostRoutes(routeCollector, basePath, orchestrator);
+
+  webServer.register({
+    kind: 'prefix',
+    path: basePath,
+    auth: 'required',
+    handler: async (req, res) => {
+      const requestUrl = new URL(req.url ?? '/', 'http://dsh.local');
+      const method = (req.method ?? 'GET').toUpperCase();
+      const match = routes
+        .filter((route) => route.method === method)
+        .map((route) => ({ route, params: matchWebRoute(route.path, requestUrl.pathname) }))
+        .find((entry) => entry.params !== undefined);
+      if (!match?.params) {
+        const knownPath = routes.some((route) => matchWebRoute(route.path, requestUrl.pathname));
+        res.statusCode = knownPath ? 405 : 404;
+        res.setHeader('content-type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ error: knownPath ? 'Method not allowed.' : 'Route not found.' }));
+        return;
+      }
+
+      const query: Record<string, string | string[] | undefined> = {};
+      for (const [key, value] of requestUrl.searchParams) {
+        const previous = query[key];
+        query[key] = previous === undefined
+          ? value
+          : Array.isArray(previous) ? [...previous, value] : [previous, value];
+      }
+
+      let result: RouteResult | void;
+      try {
+        result = await match.route.handler({
+          params: match.params,
+          query,
+          body: method === 'GET' ? undefined : await readJsonBody(req),
+        });
+      } catch (error) {
+        result = {
+          status: errorToHttpStatus(error),
+          body: { error: toSafeErrorMessage(error) },
+        };
+      }
+      const finalResult = result ?? { status: 204, body: undefined };
+      res.statusCode = finalResult.status;
+      res.setHeader('content-type', 'application/json; charset=utf-8');
+      res.end(finalResult.body === undefined ? '' : JSON.stringify(redactObject(finalResult.body)));
+    },
+  });
+
+  return registered;
 }
 
 function registerHostRoutes(
@@ -802,20 +943,20 @@ export function apply(
   const orchestrator = createOrchestrator(config);
   const basePath = (config?.basePath ?? DEFAULT_ROUTE_PREFIX).replace(/\/+$/, '');
 
-  const router = ctx.router ?? ctx.server?.router;
+  const router = ctx.webServer ? undefined : ctx.router ?? ctx.server?.router;
   const toolRegistry = ctx.tools ?? ctx.agent?.tools;
 
-  const routes = router
-    ? registerHostRoutes(router, basePath, orchestrator)
-    : [];
+  const routes = ctx.webServer
+    ? registerWebServerRoutes(ctx.webServer, basePath, orchestrator)
+    : router
+      ? registerHostRoutes(router, basePath, orchestrator)
+      : [];
   const tools = toolRegistry
     ? registerAgentTools(toolRegistry, orchestrator)
     : [];
 
-  if (!router) {
-    ctx.logger?.warn?.(
-      '[release-orchestrator] No Cordis WebRouter attached; HTTP routes skipped.',
-    );
+  if (!ctx.webServer && !router) {
+    ctx.logger?.warn?.('[release-orchestrator] No Cordis webServer attached; HTTP routes skipped.');
   }
   if (!toolRegistry) {
     ctx.logger?.warn?.(

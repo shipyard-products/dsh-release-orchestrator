@@ -1,7 +1,8 @@
-import { apply, name } from './host.ts';
+import { apply, inject, name } from './host.ts';
 
 export {
   apply,
+  inject,
   DEFAULT_ROUTE_PREFIX,
   name,
   type AgentToolDefinition,
@@ -19,6 +20,7 @@ export {
 
 const plugin = {
   name,
+  inject,
   apply,
 };
 
