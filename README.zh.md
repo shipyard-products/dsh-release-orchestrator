@@ -54,6 +54,8 @@ plugins:
 
 [XWorkmate](https://xworktech.com/products/xworkmate/) 是 DeepSeek Harness 开源发行版。本可选 DSH 插件面向 XWorkmate v1.2.7 和 DSH 0.4.0-rc.1，提供发布工作流工具。
 
+Desktop / Cloud-Web · Apache-2.0 + MITNC-1.0 · No-Anthropic (DSH plugin)
+
 ## 更多文档
 
 Monorepo README 和 `integrations/shared/SKILL.md` 说明更广泛的宿主集成与发布流程约定。

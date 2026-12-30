@@ -54,6 +54,8 @@ Original DSH plugin package code is proposed under [Apache-2.0](./LICENSE) AND [
 
 [XWorkmate](https://xworktech.com/products/xworkmate/) is an open-source DeepSeek Harness distribution. This optional DSH plugin targets XWorkmate v1.2.7 with DSH 0.4.0-rc.1 and provides release workflow tools.
 
+Desktop / Cloud-Web · Apache-2.0 + MITNC-1.0 · No-Anthropic (DSH plugin)
+
 ## Further documentation
 
 The monorepo README and `integrations/shared/SKILL.md` describe the broader host integrations and release workflow contract.
