@@ -30,16 +30,18 @@
     },
     "compatibility": {
       "dshReleases": {
-        "0.2.2-rc.5": "compatible"
+        "0.2.2-rc.5": "compatible",
+        "0.4.0-rc.1": "compatible"
       },
-      "dsh": ">=0.2.2-0 <0.2.3-0"
+      "dsh": ">=0.2.2-0 <0.2.3-0 || >=0.3.0-rc.1 <0.5.0-0"
     }
   },
   "dependencies": {
     "@ai-workspace-lab/release-orchestrator-core": "workspace:*"
   },
   "engines": {
-    "node": ">=22.18"
+    "node": ">=22.18",
+    "dsh": ">=0.2.2-0 <0.2.3-0 || >=0.3.0-rc.1 <0.5.0-0"
   },
   "repository": {
     "type": "git",
