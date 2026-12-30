@@ -1,17 +1,17 @@
 {
   "name": "@ai-workspace-lab/dsh-release-orchestrator",
-  "version": "0.1.0",
-  "description": "DSH 0.2.2-rc.5 Cordis Host and Client plugin for 5-platform release orchestration.",
-  "license": "MIT",
+  "version": "0.1.1",
+  "description": "DSH 0.4.0-rc.1 Cordis Host and Client plugin for 5-platform release orchestration.",
+  "license": "Apache-2.0 AND LicenseRef-MITNC-1.0",
   "type": "module",
-  "main": "./src/index.ts",
+  "main": "./lib/index.js",
   "types": "./src/index.ts",
   "exports": {
     ".": {
-      "default": "./src/index.ts"
+      "default": "./lib/index.js"
     },
     "./client": {
-      "default": "./src/client.ts"
+      "default": "./lib/dsh-client.js"
     },
     "./package.json": "./package.json",
     "./cordis.patch.yml": "./cordis.patch.yml"
@@ -36,8 +36,9 @@
       "dsh": ">=0.2.2-0 <0.2.3-0 || >=0.3.0-rc.1 <0.5.0-0"
     }
   },
-  "dependencies": {
-    "@ai-workspace-lab/release-orchestrator-core": "workspace:*"
+  "scripts": {
+    "build": "node scripts/build-dsh.mjs",
+    "prepack": "npm run build"
   },
   "engines": {
     "node": ">=22.18",
@@ -51,5 +52,38 @@
   "homepage": "https://github.com/shipyard-products/dsh-release-orchestrator",
   "bugs": {
     "url": "https://github.com/shipyard-products/dsh-release-orchestrator/issues"
-  }
+  },
+  "keywords": [
+    "dshmarket",
+    "xworkmate",
+    "deepseek-harness",
+    "dsh-plugin",
+    "dsh"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.3.0",
+    "@deepseek-ai/dsh-host-webserver": ">=0.4.0-rc.1 <0.5.0-0",
+    "@deepseek-ai/schemastery": "^3.21.0",
+    "react": "^18.2.0"
+  },
+  "devDependencies": {
+    "@ai-workspace-lab/release-orchestrator-core": "file:../core",
+    "esbuild": "^0.25.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "README.zh.md",
+    "README.md",
+    "cordis.patch.yml",
+    "src",
+    "lib",
+    "LICENSE",
+    "LICENSE-CORE-MIT",
+    "LICENSE-MITNC-1.0",
+    "NOTICE",
+    "docs/dshmarket-entry.json",
+    "docs/screenshots/overview.png"
+  ]
 }

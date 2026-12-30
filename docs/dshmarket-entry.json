@@ -1,0 +1,19 @@
+{
+  "name": "@ai-workspace-lab/dsh-release-orchestrator",
+  "repo": "https://github.com/shipyard-products/dsh-release-orchestrator",
+  "category": "Ops Loop",
+  "edition": "Desktop + Cloud-Web",
+  "dshVersion": "0.4.0-rc.1",
+  "distro": "XWorkmate v1.2.7",
+  "license": "Apache-2.0 AND LicenseRef-MITNC-1.0",
+  "compliance": [
+    "No-Anthropic",
+    "Zero-Plaintext-Secrets",
+    "Source-Available-MITNC"
+  ],
+  "homepage": "https://xworktech.com/products/xworkmate/",
+  "screenshots": [
+    "https://raw.githubusercontent.com/shipyard-products/dsh-release-orchestrator/main/docs/screenshots/overview.png"
+  ],
+  "summary": "Five-platform release orchestration with human approval gates."
+}

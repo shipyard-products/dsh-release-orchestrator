@@ -13,6 +13,7 @@ import {
 } from '@ai-workspace-lab/release-orchestrator-core';
 import {
   apply as applyHost,
+  inject as hostInject,
   name as hostPluginName,
   type AgentToolDefinition,
   type CordisContext,
@@ -217,14 +218,15 @@ describe('dsh-plugin package metadata & cordis patch', () => {
     ) as Record<string, any>;
 
     assert.equal(pkg.name, '@ai-workspace-lab/dsh-release-orchestrator');
-    assert.equal(pkg.version, '0.1.0');
+    assert.equal(pkg.version, '0.1.1');
     assert.equal(pkg.type, 'module');
-    assert.equal(pkg.main, './src/index.ts');
-    assert.equal(pkg.exports['.'].default, './src/index.ts');
-    assert.equal(pkg.exports['./client'].default, './src/client.ts');
+    assert.equal(pkg.main, './lib/index.js');
+    assert.equal(pkg.exports['.'].default, './lib/index.js');
+    assert.equal(pkg.exports['./client'].default, './lib/dsh-client.js');
     assert.equal(pkg.exports['./package.json'], './package.json');
     assert.equal(pkg.exports['./cordis.patch.yml'], './cordis.patch.yml');
     assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml');
+    assert.deepEqual(hostInject, ['webServer', 'tools']);
     assert.equal(pkg.dsh.client.platform, 'web');
     assert.deepEqual(pkg.dsh.client.inject, [
       '@deepseek-ai/dsh-client-locale',
@@ -234,12 +236,10 @@ describe('dsh-plugin package metadata & cordis patch', () => {
     assert.equal(pkg.dsh.compatibility.dshReleases['0.2.2-rc.5'], 'compatible');
     assert.equal(pkg.dsh.compatibility.dshReleases['0.4.0-rc.1'], 'compatible');
     assert.equal(pkg.dsh.compatibility.dsh, '>=0.2.2-0 <0.2.3-0 || >=0.3.0-rc.1 <0.5.0-0');
-    assert.deepEqual(Object.keys(pkg.dependencies), [
-      '@ai-workspace-lab/release-orchestrator-core',
-    ]);
+    assert.deepEqual(pkg.dependencies, undefined);
 
     const patchYaml = readFileSync(join(PLUGIN_ROOT, 'cordis.patch.yml'), 'utf8');
-    assert.match(patchYaml, /- id: release-orchestrator/);
+    assert.match(patchYaml, /^- insert:\n    - id: release-orchestrator/m);
     assert.match(patchYaml, /name: "@ai-workspace-lab\/dsh-release-orchestrator"/);
     assert.match(patchYaml, /defaultBackend: hybrid-local-remote/);
     assert.match(patchYaml, /excludeHarmonyOs: true/);
@@ -301,6 +301,50 @@ describe('dsh-plugin Host routes & Agent tools', () => {
       assert.ok(stateBody.credentials);
       assert.equal(typeof stateBody.projectsCount, 'number');
       assert.ok(Array.isArray(stateBody.recentRuns));
+    } finally {
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  });
+
+  it('registers one authenticated DSH webServer route and dispatches plugin endpoints', async () => {
+    const tempHome = mkdtempSync(join(tmpdir(), 'dsh-plugin-webserver-'));
+    try {
+      let registeredRoute: {
+        kind: 'prefix';
+        path: string;
+        auth: 'required';
+        handler: (req: { method?: string; url?: string }, res: {
+          statusCode: number;
+          setHeader: (name: string, value: string) => void;
+          end: (body?: string) => void;
+        }) => void | Promise<void>;
+      } | undefined;
+      const webServer = {
+        register(route: NonNullable<typeof registeredRoute>) {
+          registeredRoute = route;
+          return () => {};
+        },
+      };
+      const tools = new MockToolRegistry();
+      applyHost({ webServer, tools } as CordisContext, { homeDir: tempHome });
+
+      assert.ok(registeredRoute);
+      assert.equal(registeredRoute.kind, 'prefix');
+      assert.equal(registeredRoute.path, '/plugins/release-orchestrator');
+      assert.equal(registeredRoute.auth, 'required');
+
+      let body = '';
+      const response = {
+        statusCode: 0,
+        setHeader() {},
+        end(value = '') { body = value; },
+      };
+      await registeredRoute.handler({
+        method: 'GET',
+        url: '/plugins/release-orchestrator/state',
+      }, response);
+      assert.equal(response.statusCode, 200);
+      assert.equal(JSON.parse(body).plugin, 'release-orchestrator');
     } finally {
       rmSync(tempHome, { recursive: true, force: true });
     }
