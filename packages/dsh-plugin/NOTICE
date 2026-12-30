@@ -1,0 +1,3 @@
+Copyright (c) 2026 Shipyard Products Contributors
+
+This package proposes Apache-2.0 together with LicenseRef-MITNC-1.0 for the original DSH plugin package code. The surrounding monorepo and @ai-workspace-lab/release-orchestrator-core retain their existing MIT terms and are outside this package license scope. Existing third-party and upstream notices remain in force.

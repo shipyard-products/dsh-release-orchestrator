@@ -1,103 +1,59 @@
-# dsh-release-orchestrator
+[English](./README.md) | [简体中文](./README.zh.md)
 
-Multi-host, zero-external-dependency TypeScript/Node.js release orchestrator for **5 platforms only** (`macos`, `windows`, `linux`, `ios`, `android` — HarmonyOS / OpenHarmony explicitly excluded).
+# Release Orchestrator
 
-Runs seamlessly across **DSH (`0.2.2-rc.5`)**, **Antigravity (AGY)**, **Codex**, **Claude Code**, **ChatGPT Custom GPT Actions**, **Grok Build**, and the **CLI**, all sharing a single persistent state store.
+A DSH plugin for gated, traceable release orchestration across five supported platforms.
 
-## Architecture Overview
+![XWorkmate v1.2.7](https://img.shields.io/badge/XWorkmate-v1.2.7-1455aa) ![DSH 0.4.0-rc.1](https://img.shields.io/badge/DSH-0.4.0--rc.1-1455aa) ![Apache-2.0 AND MITNC](https://img.shields.io/badge/License-Apache--2.0%20AND%20MITNC-087554) ![No-Anthropic runtime](https://img.shields.io/badge/No--Anthropic-runtime-087554) ![Desktop / Cloud-Web](https://img.shields.io/badge/Desktop-Cloud--Web-485569)
 
-| Layer | Package / Path | Responsibility |
-| --- | --- | --- |
-| Core Engine | [`packages/core`](packages/core/package.json) | 7-stage release engine, `SharedStateStore`, strict 5-platform validation, credential readiness probes, fail-closed secret redactor |
-| CLI | [`packages/cli`](packages/cli/src/cli.ts) | `projects`, `init-xconnect`, `credentials`, `preflight`, `run`, `status`, `resume`, `cancel`, `verify`, `announce`, `review-pack`, `device-guard`, `acp-status`, `ledger`, `ui`, `install-agy`, `install-host` |
-| MCP + HTTP Gateway | [`packages/mcp-server`](packages/mcp-server/src/index.ts) | Stdio MCP server (`src/stdio.ts`) + Bearer-authenticated HTTP/REST gateway (`src/http-gateway.ts`) |
-| DSH Plugin | [`packages/dsh-plugin`](packages/dsh-plugin/package.json) | DSH `0.2.2-rc.5` Cordis host routes, agent tools, web UI panels, and `cordis.patch.yml` |
-| Shared Skill | [`integrations/shared/SKILL.md`](integrations/shared/SKILL.md) | Canonical cross-host agent contract |
-| Host Adapters | [`integrations/`](integrations) | Ready-to-install configs for AGY, Codex/Claude Code, Grok Build, and ChatGPT Actions (`openapi.yaml`) |
-| Project Example | [`examples/xconnect.project.json`](examples/xconnect.project.json) | Reference 5-platform `ReleaseProjectConfig` for `ai-workspace-xstream/xconnect-app` |
+## Showcase
 
-See [`docs/architecture.md`](docs/architecture.md) for full architectural diagrams and protocol details.
+NEED_SCREENSHOT: add 1–3 synthetic-data screenshots under `docs/screenshots/` before Market listing.
 
-## Quickstart
+## Features
 
-Requires **Node.js `>= 22.18`** (Node 24 recommended for native TypeScript type-stripping with zero external dependencies).
+- Coordinates preflight, async release jobs, status, resume, verification, and human-gated announcements.
+- Applies immutable release checks and fail-closed redaction to tokens and private keys.
+- Provides DSH host routes and web panels; platform validation is restricted to macOS, Windows, Linux, iOS, and Android.
+- Keeps release credentials out of plugin configuration and requires dry-run before production mutations.
 
-```bash
-# 1. Run full test suite & CLI smoke check
-npm run check
+## Installation
 
-# 2. Initialize the reference XConnect 5-platform project config
-node packages/cli/src/cli.ts init-xconnect
-
-# 3. Check non-secret credential & toolchain readiness
-node packages/cli/src/cli.ts credentials
-
-# 4. Run preflight before tagging or building
-node packages/cli/src/cli.ts preflight \
-  --project xconnect-app \
-  --tag v1.2.0 \
-  --version 1.2.0 \
-  --build 102
-
-# 5. Start a safe dry-run release (returns async Job-Handle runId)
-node packages/cli/src/cli.ts run \
-  --project xconnect-app \
-  --tag v1.2.0 \
-  --version 1.2.0 \
-  --build 102 \
-  --dry-run
-
-# 6. Inspect run status / resume / verify / announce
-node packages/cli/src/cli.ts status <runId>
-node packages/cli/src/cli.ts resume <runId>
-node packages/cli/src/cli.ts verify --project xconnect-app --tag v1.2.0 --dry-run
-node packages/cli/src/cli.ts announce <runId>
+```sh
+dsh plugin add @ai-workspace-lab/dsh-release-orchestrator
 ```
 
-## Host Integrations
+In DSH Market (`dshmarket`), search for the package, install it in the active profile, then enable it. Manual registration uses the bundled `cordis.patch.yml`; the plugin's defaults require no credentials.
 
-### 1. Antigravity (AGY)
-- Plugin bundle: [`integrations/agy-plugin/`](integrations/agy-plugin/README.md)
-- Includes `plugin.json`, `mcp_config.json` (`ro` stdio server), `sidecars/release-orchestrator/sidecar.json` (`Release Ops` auxiliary pane UI via `release-orch ui`), `assets/logo.svg`, skill, and model-decision `rules/release-guardrails.md`.
-- One-command local install & strict validation:
-  ```bash
-  node packages/cli/src/cli.ts install-agy --force
-  agy plugin validate --strict ~/.gemini/config/plugins/dsh-release-orchestrator
-  ```
-
-### 2. Codex & Claude Code
-```bash
-bash integrations/codex-skill/install.sh
+```yaml
+plugins:
+  - id: release-orchestrator
+    name: '@ai-workspace-lab/dsh-release-orchestrator'
+    enabled: true
+    config:
+      defaultBackend: hybrid-local-remote
+      excludeHarmonyOs: true
+      supportedPlatforms: [macos, windows, linux, ios, android]
 ```
-- Installs the skill into `~/.agents/skills/release-orchestrator/SKILL.md` and prints the exact snippets from `codex.config.snippet.toml` (`~/.codex/config.toml`) and `claude-mcp.snippet.json` (`.mcp.json` / `~/.claude.json`).
 
-### 3. Grok Build
-```bash
-bash integrations/grok-build/install.sh
-# Optional: pass --register to run `grok mcp add --scope project ...`
-```
-- Installs skill + `/release` slash command (`integrations/grok-build/commands/release.md`) and `.grok/config.toml`.
+## Compatibility
 
-### 4. ChatGPT Custom GPT Actions
-```bash
-export RELEASE_ORCH_GATEWAY_TOKEN="replace-with-strong-random-token"
-node packages/mcp-server/src/http-gateway.ts
-```
-- Import [`integrations/gpt-actions/openapi.yaml`](integrations/gpt-actions/openapi.yaml) into your Custom GPT Action with **Bearer** authentication pointing at an HTTPS reverse proxy in front of `http-gateway.ts`.
+| Component | Target |
+| --- | --- |
+| DSH | 0.4.0-rc.1 |
+| XWorkmate | v1.2.7 |
+| Node.js | ≥22.18 |
+| Desktop | Supported through the local DSH host |
+| Cloud-Web | Web panel and host routes are included; deployment-specific validation is pending |
 
-### 5. DSH (`0.2.2-rc.5`)
-- Load `@ai-workspace-lab/dsh-release-orchestrator` (`packages/dsh-plugin`) into your DSH Cordis bundle (`cordis.patch.yml`).
+## License & Compliance
 
-## Shared State Directory
+Original DSH plugin package code is proposed under [Apache-2.0](./packages/dsh-plugin/LICENSE) AND [LicenseRef-MITNC-1.0](./packages/dsh-plugin/LICENSE-MITNC-1.0). The MITNC addendum is source-available and restricts Anthropic and its affiliates; this combined license is not OSI-approved open source. Upstream and third-party licenses remain unchanged. The DSH plugin package has no Anthropic SDK or model dependency. The wider monorepo has an optional Claude Code host adapter outside this package scope; this integration is disclosed for compliance review. No plaintext secrets are included in the example configuration.
 
-All hosts read and write the same atomic, lock-protected state store:
-- Projects: `~/.config/release-orchestrator/projects.json`
-- Runs: `~/.local/state/release-orchestrator/runs/<runId>.json`
-- Override directory via `RELEASE_ORCH_HOME`.
+## About XWorkmate
 
-## Security & Governance Redlines
+[XWorkmate](https://xworktech.com/products/xworkmate/) is an open-source DeepSeek Harness distribution. This optional DSH plugin targets XWorkmate v1.2.7 with DSH 0.4.0-rc.1 and provides release workflow tools.
 
-- **5 Supported Platforms Only**: `macos`, `windows`, `linux`, `ios`, `android`. HarmonyOS / OpenHarmony (`harmonyos`, `ohos`, `hap`) is explicitly excluded and rejected fail-closed.
-- **Zero Plaintext Secrets**: Tokens, passwords, `.p8` keys, and private keys are rejected on input and redacted from all logs/responses. Store only non-secret references (`keychainProfile`, `vaultAddr`, `vaultRoleRef`, `ascKeyIdRef`, `githubAuthMode`).
-- **Fail-Closed HTTP Gateway**: `http-gateway.ts` refuses all `/mcp` and `/api/*` requests (`503`) unless `RELEASE_ORCH_GATEWAY_TOKEN` is configured.
-- **Human Approval Required**: Always validate with `dryRun: true` first; never trigger non-dry-run tag pushes, TestFlight/App Store/Google Play/Microsoft Store uploads, GitHub Releases, or GitOps PRs without explicit human approval.
+## Further documentation
+
+The monorepo README and `integrations/shared/SKILL.md` describe the broader host integrations and release workflow contract.

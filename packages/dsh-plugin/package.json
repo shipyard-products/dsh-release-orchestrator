@@ -2,7 +2,7 @@
   "name": "@ai-workspace-lab/dsh-release-orchestrator",
   "version": "0.1.0",
   "description": "DSH 0.2.2-rc.5 Cordis Host and Client plugin for 5-platform release orchestration.",
-  "license": "MIT",
+  "license": "Apache-2.0 AND LicenseRef-MITNC-1.0",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -51,5 +51,30 @@
   "homepage": "https://github.com/shipyard-products/dsh-release-orchestrator",
   "bugs": {
     "url": "https://github.com/shipyard-products/dsh-release-orchestrator/issues"
-  }
+  },
+  "keywords": [
+    "dshmarket",
+    "xworkmate",
+    "deepseek-harness",
+    "dsh-plugin",
+    "dsh"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.3.0",
+    "@deepseek-ai/schemastery": "^3.21.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "README.zh.md",
+    "README.md",
+    "cordis.patch.yml",
+    "src",
+    "LICENSE",
+    "LICENSE-MITNC-1.0",
+    "NOTICE",
+    "docs/screenshots/README.md",
+    "docs/dshmarket-entry.json"
+  ]
 }
