@@ -14,7 +14,8 @@
       "default": "./lib/dsh-client.js"
     },
     "./package.json": "./package.json",
-    "./cordis.patch.yml": "./cordis.patch.yml"
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json"
   },
   "dsh": {
     "bundle": {
@@ -84,6 +85,7 @@
     "LICENSE-MITNC-1.0",
     "NOTICE",
     "docs/dshmarket-entry.json",
-    "docs/screenshots/overview.png"
+    "docs/screenshots/overview.png",
+    "locale/*.json"
   ]
 }
